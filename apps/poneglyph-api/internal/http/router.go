@@ -1,0 +1,109 @@
+package http
+
+import (
+	"log/slog"
+	"net/http"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+
+	"poneglyph-api/internal/config"
+	"poneglyph-api/internal/database"
+	"poneglyph-api/internal/http/handlers"
+	"poneglyph-api/internal/repository"
+	"poneglyph-api/internal/storage"
+)
+
+func NewRouter(
+	db *database.MongoDB,
+	objectStorage *storage.S3Storage,
+	cfg *config.Config,
+	log *slog.Logger,
+	environment string,
+) *gin.Engine {
+	if strings.EqualFold(environment, "production") {
+		gin.SetMode(gin.ReleaseMode)
+	} else {
+		gin.SetMode(gin.DebugMode)
+	}
+
+	router := gin.New()
+	router.Use(gin.Recovery())
+
+	router.GET("/", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{
+			"name":    "Poneglyph API",
+			"version": "0.1.0",
+			"status":  "running",
+		})
+	})
+
+	healthHandler := handlers.NewHealthHandler(
+		db,
+		objectStorage,
+		log,
+	)
+
+	health := router.Group("/health")
+	{
+		health.GET("/live", healthHandler.Live)
+		health.GET("/ready", healthHandler.Ready)
+	}
+
+	documentRepository := repository.NewDocumentRepository(
+		db.Database,
+		db.Client,
+	)
+	auditRepository := repository.NewAuditRepository(db.Database)
+	jobRepository := repository.NewProcessingJobRepository(
+		db.Database,
+		db.Client,
+	)
+
+	documentHandler := handlers.NewDocumentHandler(
+		documentRepository,
+		auditRepository,
+		jobRepository,
+		objectStorage,
+		cfg,
+		log,
+	)
+
+	lifecycleHandler := handlers.NewDocumentLifecycleHandler(
+		documentRepository,
+		auditRepository,
+		log,
+	)
+
+	jobHandler := handlers.NewProcessingJobHandler(
+		jobRepository,
+		log,
+	)
+
+	documents := router.Group("/documents")
+	{
+		documents.POST("", documentHandler.Upload)
+		documents.GET("", documentHandler.List)
+		documents.GET("/:id", documentHandler.Get)
+
+		documents.DELETE("/:id", lifecycleHandler.Quarantine)
+		documents.POST("/:id/restore", lifecycleHandler.Restore)
+	}
+
+	processingJobs := router.Group("/processing-jobs")
+	{
+		processingJobs.GET("", jobHandler.List)
+		processingJobs.GET("/:id", jobHandler.Get)
+
+		processingJobs.POST("/:id/start", jobHandler.Start)
+		processingJobs.POST("/:id/complete", jobHandler.Complete)
+		processingJobs.POST("/:id/fail", jobHandler.Fail)
+
+		processingJobs.POST("/:id/cancel", jobHandler.Cancel)
+		processingJobs.POST("/:id/retry", jobHandler.Retry)
+
+		processingJobs.POST("/:id/heartbeat", jobHandler.Heartbeat)
+	}
+
+	return router
+}
