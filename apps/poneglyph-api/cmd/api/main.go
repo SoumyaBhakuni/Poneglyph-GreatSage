@@ -14,7 +14,10 @@ import (
 	"poneglyph-api/internal/database"
 	poneglyphhttp "poneglyph-api/internal/http"
 	"poneglyph-api/internal/logger"
+	"poneglyph-api/internal/messaging"
 	"poneglyph-api/internal/migrations"
+	"poneglyph-api/internal/recovery"
+	"poneglyph-api/internal/repository"
 	"poneglyph-api/internal/storage"
 )
 
@@ -126,6 +129,32 @@ func run() error {
 
 	log.Info("Database migrations completed")
 
+	rabbit, err := messaging.Connect(
+		cfg.RabbitMQURL,
+		cfg.RabbitMQExchange,
+		cfg.RabbitMQQueue,
+		cfg.RabbitMQRoutingKey,
+	)
+	if err != nil {
+		closeDatabase()
+		return err
+	}
+
+	defer func() {
+		if err := rabbit.Close(); err != nil {
+			log.Error(
+				"Failed to close RabbitMQ",
+				slog.String("error", err.Error()),
+			)
+		}
+	}()
+
+	log.Info(
+		"RabbitMQ connection established",
+		slog.String("exchange", cfg.RabbitMQExchange),
+		slog.String("queue", cfg.RabbitMQQueue),
+	)
+
 	serverAddress := cfg.HTTPAddress + ":" + cfg.HTTPPort
 
 	router := poneglyphhttp.NewRouter(
@@ -166,14 +195,45 @@ func run() error {
 	)
 	defer stop()
 
+	outboxPublisher := messaging.NewOutboxPublisher(
+		db.Database,
+		rabbit,
+		log,
+	)
+
+	go outboxPublisher.Run(signalCtx)
+
+	log.Info("Outbox publisher started")
+
+	processingJobRepository := repository.NewProcessingJobRepository(
+		db.Database,
+		db.Client,
+	)
+
+	leaseRecovery := recovery.NewLeaseRecoveryService(
+		processingJobRepository,
+		log,
+	)
+
+	leaseRecoveryDone := make(chan struct{})
+
+	go func() {
+		defer close(leaseRecoveryDone)
+		leaseRecovery.Run(signalCtx)
+	}()
+
 	select {
 	case err := <-serverErrors:
+		stop()
+		<-leaseRecoveryDone
 		shutdown(server, db, cfg.ShutdownTimeout, log)
 		return err
 
 	case <-signalCtx.Done():
 		log.Info("Shutdown signal received")
 	}
+
+	<-leaseRecoveryDone
 
 	return shutdown(server, db, cfg.ShutdownTimeout, log)
 }

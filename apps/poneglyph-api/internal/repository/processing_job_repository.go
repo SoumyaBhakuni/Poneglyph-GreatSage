@@ -91,6 +91,15 @@ func (r *ProcessingJobRepository) CreateInitialWithDocument(
 			return nil, fmt.Errorf("insert job audit: %w", err)
 		}
 
+		if err := r.writeDispatchEvent(
+			txCtx,
+			job,
+			"processing.job_requested",
+			nil,
+		); err != nil {
+			return nil, fmt.Errorf("insert initial dispatch event: %w", err)
+		}
+
 		return nil, nil
 	})
 	if err != nil {
@@ -172,29 +181,56 @@ func (r *ProcessingJobRepository) Start(
 
 	_, err = session.WithTransaction(ctx, func(txCtx context.Context) (any, error) {
 		var job models.ProcessingJob
-		if err := r.jobCol.FindOne(txCtx, bson.M{"_id": id}).Decode(&job); err != nil {
+		if err := r.jobCol.FindOne(
+			txCtx,
+			bson.M{"_id": id},
+		).Decode(&job); err != nil {
 			return nil, err
 		}
 
 		if job.Status != jobs.StatusQueued || job.CancelRequested {
 			return nil, fmt.Errorf("job is not eligible to start")
 		}
-		if job.NextAttemptAt != nil && time.Now().UTC().Before(*job.NextAttemptAt) {
+
+		if job.NextAttemptAt != nil &&
+			time.Now().UTC().Before(*job.NextAttemptAt) {
 			return nil, fmt.Errorf("retry is not due yet")
 		}
-		if job.NextAttemptAt != nil && time.Now().UTC().Before(*job.NextAttemptAt) {
-			return nil, fmt.Errorf("retry is not due yet")
-		}
+
 		if job.DispatchVersion != expectedVersion {
 			return nil, fmt.Errorf("stale dispatch version")
 		}
+
 		if job.Attempt >= job.MaxAttempts {
 			return nil, fmt.Errorf("maximum attempts already reached")
+		}
+
+		// Confirm that this is still the document's active job.
+		var document models.Document
+		err := r.documentCol.FindOne(
+			txCtx,
+			bson.M{
+				"_id":            job.DocumentID,
+				"currentJobId":   id,
+				"deletionStatus": "active",
+			},
+		).Decode(&document)
+
+		if err != nil {
+			if err == mongo.ErrNoDocuments {
+				return nil, fmt.Errorf("document is unavailable or job is no longer current")
+			}
+			return nil, err
 		}
 
 		now := time.Now().UTC()
 		attemptNumber := job.Attempt + 1
 		leaseExpiry := now.Add(15 * time.Minute)
+
+		rawToken, tokenHash, err := generateLeaseToken()
+		if err != nil {
+			return nil, err
+		}
 
 		job.Status = jobs.StatusProcessing
 		job.Attempt = attemptNumber
@@ -202,9 +238,12 @@ func (r *ProcessingJobRepository) Start(
 		job.CompletedAt = nil
 		job.UpdatedAt = now
 		job.LeaseOwner = worker
+		job.LeaseTokenHash = tokenHash
+		job.LeaseToken = rawToken
 		job.LeaseExpiresAt = &leaseExpiry
 		job.LastHeartbeatAt = &now
 		job.NextAttemptAt = nil
+
 		job.AttemptHistory = append(job.AttemptHistory, models.JobAttempt{
 			Attempt:   attemptNumber,
 			StartedAt: now,
@@ -226,6 +265,7 @@ func (r *ProcessingJobRepository) Start(
 				"completedAt":     nil,
 				"updatedAt":       now,
 				"leaseOwner":      worker,
+				"leaseTokenHash":  tokenHash,
 				"leaseExpiresAt":  leaseExpiry,
 				"lastHeartbeatAt": now,
 				"nextAttemptAt":   nil,
@@ -239,9 +279,13 @@ func (r *ProcessingJobRepository) Start(
 			return nil, fmt.Errorf("job changed before start")
 		}
 
-		_, err = r.documentCol.UpdateOne(
+		docResult, err := r.documentCol.UpdateOne(
 			txCtx,
-			bson.M{"_id": job.DocumentID, "currentJobId": id},
+			bson.M{
+				"_id":            job.DocumentID,
+				"currentJobId":   id,
+				"deletionStatus": "active",
+			},
 			bson.M{"$set": bson.M{
 				"processing.status": "processing",
 				"updatedAt":         now,
@@ -250,18 +294,31 @@ func (r *ProcessingJobRepository) Start(
 		if err != nil {
 			return nil, err
 		}
+		if docResult.MatchedCount != 1 {
+			return nil, fmt.Errorf("document is no longer eligible for processing")
+		}
 
-		if err := r.writeAudit(txCtx, job.DocumentID, "processing_job.started", id,
-			bson.M{"attempt": attemptNumber, "worker": worker}); err != nil {
+		if err := r.writeAudit(
+			txCtx,
+			job.DocumentID,
+			"processing_job.started",
+			id,
+			bson.M{
+				"attempt": attemptNumber,
+				"worker":  worker,
+			},
+		); err != nil {
 			return nil, err
 		}
 
 		started = &job
 		return nil, nil
 	})
+
 	if err != nil {
 		return nil, fmt.Errorf("start job transaction: %w", err)
 	}
+
 	return started, nil
 }
 
@@ -269,9 +326,16 @@ func (r *ProcessingJobRepository) Heartbeat(
 	ctx context.Context,
 	id bson.ObjectID,
 	worker string,
+	leaseToken string,
 ) error {
+	if worker == "" || leaseToken == "" {
+		return fmt.Errorf("worker and lease token are required")
+	}
+
 	now := time.Now().UTC()
 	expiry := now.Add(15 * time.Minute)
+
+	tokenHash := hashLeaseToken(leaseToken)
 
 	result, err := r.jobCol.UpdateOne(
 		ctx,
@@ -279,6 +343,8 @@ func (r *ProcessingJobRepository) Heartbeat(
 			"_id":             id,
 			"status":          jobs.StatusProcessing,
 			"leaseOwner":      worker,
+			"leaseTokenHash":  tokenHash,
+			"leaseExpiresAt":  bson.M{"$gt": now},
 			"cancelRequested": false,
 		},
 		bson.M{
@@ -292,9 +358,13 @@ func (r *ProcessingJobRepository) Heartbeat(
 	if err != nil {
 		return fmt.Errorf("renew processing job lease: %w", err)
 	}
-	if result.ModifiedCount != 1 {
-		return fmt.Errorf("job lease cannot be renewed; job may be cancelled or no longer owned")
+
+	if result.MatchedCount != 1 {
+		return fmt.Errorf(
+			"lease rejected: token is invalid, expired, or no longer belongs to this worker",
+		)
 	}
+
 	return nil
 }
 
@@ -302,38 +372,43 @@ func (r *ProcessingJobRepository) Complete(
 	ctx context.Context,
 	id bson.ObjectID,
 	worker string,
+	leaseToken string,
 ) error {
-	return r.finishAttempt(ctx, id, worker, true, "", "")
+	status, _, err := r.finishAttemptWithRetry(
+		ctx,
+		id,
+		worker,
+		leaseToken,
+		"",
+		"",
+	)
+	if err != nil {
+		return err
+	}
+
+	if status != jobs.StatusSucceeded {
+		return fmt.Errorf("job did not complete successfully")
+	}
+
+	return nil
 }
 
 func (r *ProcessingJobRepository) Fail(
 	ctx context.Context,
 	id bson.ObjectID,
-	worker, errorCode, message string,
-) (string, *time.Time, error) {
-	status, next, err := r.finishAttemptWithRetry(
-		ctx, id, worker, errorCode, message,
-	)
-	return status, next, err
-}
-
-func (r *ProcessingJobRepository) finishAttempt(
-	ctx context.Context,
-	id bson.ObjectID,
 	worker string,
-	success bool,
-	errorCode, message string,
-) error {
-	status, _, err := r.finishAttemptWithRetry(
-		ctx, id, worker, errorCode, message,
+	leaseToken string,
+	errorCode string,
+	message string,
+) (string, *time.Time, error) {
+	return r.finishAttemptWithRetry(
+		ctx,
+		id,
+		worker,
+		leaseToken,
+		errorCode,
+		message,
 	)
-	if err != nil {
-		return err
-	}
-	if success && status != jobs.StatusSucceeded {
-		return fmt.Errorf("job did not complete successfully")
-	}
-	return nil
 }
 
 func retryDelay(attempt int) time.Duration {
@@ -360,8 +435,15 @@ func retryDelay(attempt int) time.Duration {
 func (r *ProcessingJobRepository) finishAttemptWithRetry(
 	ctx context.Context,
 	id bson.ObjectID,
-	worker, errorCode, message string,
+	worker string,
+	leaseToken string,
+	errorCode string,
+	message string,
 ) (string, *time.Time, error) {
+	if worker == "" || leaseToken == "" {
+		return "", nil, fmt.Errorf("worker and lease token are required")
+	}
+
 	session, err := r.client.StartSession()
 	if err != nil {
 		return "", nil, err
@@ -372,22 +454,33 @@ func (r *ProcessingJobRepository) finishAttemptWithRetry(
 	var nextAttempt *time.Time
 
 	_, err = session.WithTransaction(ctx, func(txCtx context.Context) (any, error) {
-		var job models.ProcessingJob
-		if err := r.jobCol.FindOne(txCtx, bson.M{"_id": id}).Decode(&job); err != nil {
-			return nil, err
-		}
+		now := time.Now().UTC()
+		tokenHash := hashLeaseToken(leaseToken)
 
-		if job.Status != jobs.StatusProcessing || job.LeaseOwner != worker {
-			return nil, fmt.Errorf("job is not owned by this worker")
-		}
-		if job.CancelRequested {
-			return nil, fmt.Errorf("job cancellation was requested")
+		var job models.ProcessingJob
+
+		if err := r.jobCol.FindOne(
+			txCtx,
+			bson.M{
+				"_id":             id,
+				"status":          jobs.StatusProcessing,
+				"leaseOwner":      worker,
+				"leaseTokenHash":  tokenHash,
+				"leaseExpiresAt":  bson.M{"$gt": now},
+				"cancelRequested": false,
+			},
+		).Decode(&job); err != nil {
+			if err == mongo.ErrNoDocuments {
+				return nil, fmt.Errorf(
+					"job completion rejected: lease is invalid, expired, or no longer owned",
+				)
+			}
+			return nil, err
 		}
 		if len(job.AttemptHistory) == 0 {
 			return nil, fmt.Errorf("job has no active attempt")
 		}
 
-		now := time.Now().UTC()
 		last := &job.AttemptHistory[len(job.AttemptHistory)-1]
 		if last.Status != jobs.AttemptProcessing {
 			return nil, fmt.Errorf("active attempt is not processing")
@@ -409,10 +502,16 @@ func (r *ProcessingJobRepository) finishAttemptWithRetry(
 			if job.Attempt < job.MaxAttempts {
 				delay := retryDelay(job.Attempt)
 				next := now.Add(delay)
+
 				job.Status = jobs.StatusQueued
 				job.NextAttemptAt = &next
+
+				// Fence off previously published dispatch messages.
+				job.DispatchVersion++
+
 				nextAttempt = &next
 				finalStatus = jobs.StatusQueued
+
 			} else {
 				job.Status = jobs.StatusDeadLettered
 				job.CompletedAt = &now
@@ -422,15 +521,19 @@ func (r *ProcessingJobRepository) finishAttemptWithRetry(
 
 		job.UpdatedAt = now
 		job.LeaseOwner = ""
+		job.LeaseTokenHash = ""
 		job.LeaseExpiresAt = nil
 		job.LastHeartbeatAt = nil
 
-		_, err := r.jobCol.UpdateOne(
+		result, err := r.jobCol.UpdateOne(
 			txCtx,
 			bson.M{
-				"_id":        id,
-				"status":     jobs.StatusProcessing,
-				"leaseOwner": worker,
+				"_id":             id,
+				"status":          jobs.StatusProcessing,
+				"leaseOwner":      worker,
+				"leaseTokenHash":  tokenHash,
+				"leaseExpiresAt":  bson.M{"$gt": now},
+				"cancelRequested": false,
 			},
 			bson.M{"$set": bson.M{
 				"status":          job.Status,
@@ -439,13 +542,18 @@ func (r *ProcessingJobRepository) finishAttemptWithRetry(
 				"completedAt":     job.CompletedAt,
 				"updatedAt":       now,
 				"nextAttemptAt":   job.NextAttemptAt,
+				"dispatchVersion": job.DispatchVersion,
 				"leaseOwner":      "",
+				"leaseTokenHash":  "",
 				"leaseExpiresAt":  nil,
 				"lastHeartbeatAt": nil,
 			}},
 		)
 		if err != nil {
 			return nil, err
+		}
+		if result.MatchedCount != 1 {
+			return nil, fmt.Errorf("job lease changed before completion")
 		}
 
 		documentStatus := "queued"
@@ -463,13 +571,23 @@ func (r *ProcessingJobRepository) finishAttemptWithRetry(
 			documentSet["processing.terminalReason"] = "retries_exhausted"
 		}
 
-		_, err = r.documentCol.UpdateOne(
+		docResult, err := r.documentCol.UpdateOne(
 			txCtx,
-			bson.M{"_id": job.DocumentID, "currentJobId": id},
+			bson.M{
+				"_id":            job.DocumentID,
+				"currentJobId":   id,
+				"deletionStatus": "active",
+			},
 			bson.M{"$set": documentSet},
 		)
 		if err != nil {
 			return nil, err
+		}
+
+		if docResult.MatchedCount != 1 {
+			return nil, fmt.Errorf(
+				"document is no longer active or this job is no longer current",
+			)
 		}
 
 		action := "processing_job.failed"
@@ -490,6 +608,19 @@ func (r *ProcessingJobRepository) finishAttemptWithRetry(
 		}); err != nil {
 			return nil, err
 		}
+
+		// Create an outbox event only when an automatic retry is scheduled.
+		if job.Status == jobs.StatusQueued {
+			if err := r.writeDispatchEvent(
+				txCtx,
+				&job,
+				"processing.job_retry_requested",
+				job.NextAttemptAt,
+			); err != nil {
+				return nil, fmt.Errorf("insert retry dispatch event: %w", err)
+			}
+		}
+
 		return nil, nil
 	})
 
@@ -532,6 +663,7 @@ func (r *ProcessingJobRepository) Cancel(
 				"updatedAt":       now,
 				"completedAt":     now,
 				"leaseOwner":      "",
+				"leaseTokenHash":  "",
 				"leaseExpiresAt":  nil,
 				"nextAttemptAt":   nil,
 			}, "$inc": bson.M{"dispatchVersion": 1}},
@@ -612,7 +744,8 @@ func (r *ProcessingJobRepository) ManualRetry(
 			txCtx,
 			bson.M{
 				"_id":            old.DocumentID,
-				"deletionStatus": bson.M{"$ne": "quarantined"},
+				"currentJobId":   old.ID,
+				"deletionStatus": "active",
 			},
 			bson.M{"$set": bson.M{
 				"currentJobId":              newJob.ID,
@@ -624,18 +757,63 @@ func (r *ProcessingJobRepository) ManualRetry(
 		if err != nil {
 			return nil, err
 		}
-		if result.ModifiedCount != 1 {
+		if result.MatchedCount != 1 {
 			return nil, fmt.Errorf("document is unavailable or quarantined")
 		}
 
-		if err := r.writeAudit(txCtx, old.DocumentID, "processing_job.manual_retry_created",
-			newJob.ID, bson.M{"previousJobId": old.ID.Hex()}); err != nil {
+		if err := r.writeAudit(
+			txCtx,
+			old.DocumentID,
+			"processing_job.manual_retry_created",
+			newJob.ID,
+			bson.M{"previousJobId": old.ID.Hex()},
+		); err != nil {
 			return nil, err
 		}
+
+		if err := r.writeDispatchEvent(
+			txCtx,
+			newJob,
+			"processing.job_manual_retry_requested",
+			nil,
+		); err != nil {
+			return nil, fmt.Errorf("insert manual retry dispatch event: %w", err)
+		}
+
 		return nil, nil
+
 	})
 	if err != nil {
 		return nil, fmt.Errorf("manual retry transaction: %w", err)
 	}
 	return newJob, nil
+}
+
+func (r *ProcessingJobRepository) writeDispatchEvent(
+	ctx context.Context,
+	job *models.ProcessingJob,
+	eventType string,
+	notBefore *time.Time,
+) error {
+	payload := bson.M{
+		"jobId":                 job.ID.Hex(),
+		"documentId":            job.DocumentID.Hex(),
+		"dispatchVersion":       job.DispatchVersion,
+		"attempt":               job.Attempt,
+		"requestedDocumentType": job.RequestedDocumentType,
+	}
+
+	event := &models.OutboxEvent{
+		ID:            bson.NewObjectID(),
+		EventType:     eventType,
+		AggregateID:   job.ID.Hex(),
+		Payload:       payload,
+		Status:        "pending",
+		Attempts:      0,
+		NextAttemptAt: notBefore,
+		CreatedAt:     time.Now().UTC(),
+	}
+
+	_, err := r.database.Collection("outbox_events").InsertOne(ctx, event)
+	return err
 }
