@@ -139,7 +139,10 @@ func (h *ProcessingJobHandler) Start(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"data": job})
+	c.JSON(http.StatusOK, gin.H{
+		"data":       job,
+		"leaseToken": job.LeaseToken,
+	})
 }
 
 func (h *ProcessingJobHandler) Heartbeat(c *gin.Context) {
@@ -149,17 +152,30 @@ func (h *ProcessingJobHandler) Heartbeat(c *gin.Context) {
 	}
 
 	var request struct {
-		Worker string `json:"worker"`
+		Worker     string `json:"worker"`
+		LeaseToken string `json:"leaseToken"`
 	}
-	if err := c.ShouldBindJSON(&request); err != nil || strings.TrimSpace(request.Worker) == "" {
-		respondError(c, http.StatusBadRequest, "invalid_heartbeat_request", "worker is required")
+	if err := c.ShouldBindJSON(&request); err != nil ||
+		strings.TrimSpace(request.Worker) == "" ||
+		strings.TrimSpace(request.LeaseToken) == "" {
+		respondError(
+			c,
+			http.StatusBadRequest,
+			"invalid_heartbeat_request",
+			"worker and leaseToken are required",
+		)
 		return
 	}
 
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
 	defer cancel()
 
-	if err := h.Jobs.Heartbeat(ctx, id, request.Worker); err != nil {
+	if err := h.Jobs.Heartbeat(
+		ctx,
+		id,
+		request.Worker,
+		request.LeaseToken,
+	); err != nil {
 		respondError(c, http.StatusConflict, "heartbeat_rejected", err.Error())
 		return
 	}
@@ -174,7 +190,8 @@ func (h *ProcessingJobHandler) Complete(c *gin.Context) {
 	}
 
 	var request struct {
-		Worker string `json:"worker"`
+		Worker     string `json:"worker"`
+		LeaseToken string `json:"leaseToken"`
 	}
 	if err := c.ShouldBindJSON(&request); err != nil || strings.TrimSpace(request.Worker) == "" {
 		respondError(c, http.StatusBadRequest, "invalid_complete_request", "worker is required")
@@ -184,7 +201,12 @@ func (h *ProcessingJobHandler) Complete(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
 	defer cancel()
 
-	if err := h.Jobs.Complete(ctx, id, request.Worker); err != nil {
+	if err := h.Jobs.Complete(
+		ctx,
+		id,
+		request.Worker,
+		request.LeaseToken,
+	); err != nil {
 		respondError(c, http.StatusConflict, "job_completion_rejected", err.Error())
 		return
 	}
@@ -199,13 +221,20 @@ func (h *ProcessingJobHandler) Fail(c *gin.Context) {
 
 	var request struct {
 		Worker       string `json:"worker"`
+		LeaseToken   string `json:"leaseToken"`
 		ErrorCode    string `json:"errorCode"`
 		ErrorMessage string `json:"errorMessage"`
 	}
 	if err := c.ShouldBindJSON(&request); err != nil ||
 		strings.TrimSpace(request.Worker) == "" ||
+		strings.TrimSpace(request.LeaseToken) == "" ||
 		strings.TrimSpace(request.ErrorMessage) == "" {
-		respondError(c, http.StatusBadRequest, "invalid_failure_request", "worker and errorMessage are required")
+		respondError(
+			c,
+			http.StatusBadRequest,
+			"invalid_failure_request",
+			"worker, leaseToken and errorMessage are required",
+		)
 		return
 	}
 
@@ -213,7 +242,12 @@ func (h *ProcessingJobHandler) Fail(c *gin.Context) {
 	defer cancel()
 
 	status, next, err := h.Jobs.Fail(
-		ctx, id, request.Worker, request.ErrorCode, request.ErrorMessage,
+		ctx,
+		id,
+		request.Worker,
+		request.LeaseToken,
+		request.ErrorCode,
+		request.ErrorMessage,
 	)
 	if err != nil {
 		respondError(c, http.StatusConflict, "job_failure_rejected", err.Error())

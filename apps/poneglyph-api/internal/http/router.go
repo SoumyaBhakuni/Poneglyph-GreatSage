@@ -53,7 +53,9 @@ func NewRouter(
 	documentRepository := repository.NewDocumentRepository(
 		db.Database,
 		db.Client,
+		db.Database.Collection("processing_jobs"),
 	)
+
 	auditRepository := repository.NewAuditRepository(db.Database)
 	jobRepository := repository.NewProcessingJobRepository(
 		db.Database,

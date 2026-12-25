@@ -31,6 +31,11 @@ type Config struct {
 	MaxPagesLimit      int
 
 	ShutdownTimeout time.Duration
+
+	RabbitMQURL       string
+RabbitMQExchange  string
+RabbitMQQueue     string
+RabbitMQRoutingKey string
 }
 
 func Load() (*Config, error) {
@@ -46,6 +51,10 @@ func Load() (*Config, error) {
 		S3AccessKeyID:   getEnv("S3_ACCESS_KEY_ID", ""),
 		S3UsePathStyle:  getEnvBool("S3_USE_PATH_STYLE", true),
 		ShutdownTimeout: 15 * time.Second,
+		RabbitMQURL:        getEnv("RABBITMQ_URL", "amqp://guest:guest@127.0.0.1:5672/"),
+RabbitMQExchange:   getEnv("RABBITMQ_EXCHANGE", "poneglyph.events"),
+RabbitMQQueue:      getEnv("RABBITMQ_QUEUE", "great-sage.processing"),
+RabbitMQRoutingKey: getEnv("RABBITMQ_ROUTING_KEY", "processing.job"),
 	}
 
 	var err error
@@ -135,6 +144,13 @@ func Load() (*Config, error) {
 	if strings.TrimSpace(cfg.MongoDatabase) == "" {
 		return nil, fmt.Errorf("MONGO_DATABASE cannot be empty")
 	}
+
+	if cfg.RabbitMQURL == "" ||
+	cfg.RabbitMQExchange == "" ||
+	cfg.RabbitMQQueue == "" ||
+	cfg.RabbitMQRoutingKey == "" {
+	return nil, fmt.Errorf("RabbitMQ configuration is incomplete")
+}
 
 	return cfg, nil
 }

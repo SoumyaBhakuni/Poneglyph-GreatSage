@@ -13,17 +13,24 @@ import (
 )
 
 type DocumentRepository struct {
-	collection *mongo.Collection
-	client     *mongo.Client
+	collection    *mongo.Collection
+	jobCollection *mongo.Collection
+	client        *mongo.Client
 }
 
 func NewDocumentRepository(
 	db *mongo.Database,
 	client *mongo.Client,
+	jobCollection *mongo.Collection,
 ) *DocumentRepository {
+	if jobCollection == nil {
+		jobCollection = db.Collection("processing_jobs")
+	}
+
 	return &DocumentRepository{
-		collection: db.Collection("documents"),
-		client:     client,
+		collection:    db.Collection("documents"),
+		jobCollection: jobCollection,
+		client:        client,
 	}
 }
 

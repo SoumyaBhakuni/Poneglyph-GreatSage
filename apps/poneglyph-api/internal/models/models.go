@@ -104,6 +104,8 @@ type ProcessingJob struct {
 
 	// A worker lease prevents stale workers from completing an expired job.
 	LeaseOwner      string     `bson:"leaseOwner,omitempty" json:"leaseOwner,omitempty"`
+	LeaseTokenHash  string     `bson:"leaseTokenHash,omitempty" json:"-"`
+	LeaseToken      string     `bson:"-" json:"-"`
 	LeaseExpiresAt  *time.Time `bson:"leaseExpiresAt,omitempty" json:"leaseExpiresAt,omitempty"`
 	LastHeartbeatAt *time.Time `bson:"lastHeartbeatAt,omitempty" json:"lastHeartbeatAt,omitempty"`
 

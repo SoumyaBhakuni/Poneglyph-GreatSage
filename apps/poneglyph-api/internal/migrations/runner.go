@@ -25,6 +25,7 @@ type MigrationRecord struct {
 var registeredMigrations = []Migration{
 	InitialIndexesMigration{},
 	ProcessingJobsMigration{},
+	OutboxMigration{},
 }
 
 func Run(
