@@ -642,7 +642,10 @@ func (r *ProcessingJobRepository) Cancel(
 
 	_, err = session.WithTransaction(ctx, func(txCtx context.Context) (any, error) {
 		var job models.ProcessingJob
-		if err := r.jobCol.FindOne(txCtx, bson.M{"_id": id}).Decode(&job); err != nil {
+		if err := r.jobCol.FindOne(
+			txCtx,
+			bson.M{"_id": id},
+		).Decode(&job); err != nil {
 			return nil, err
 		}
 
@@ -654,45 +657,74 @@ func (r *ProcessingJobRepository) Cancel(
 		}
 
 		now := time.Now().UTC()
-		_, err := r.jobCol.UpdateOne(
+
+		result, err := r.jobCol.UpdateOne(
 			txCtx,
-			bson.M{"_id": id, "status": job.Status},
-			bson.M{"$set": bson.M{
-				"status":          jobs.StatusCancelled,
-				"cancelRequested": true,
-				"updatedAt":       now,
-				"completedAt":     now,
-				"leaseOwner":      "",
-				"leaseTokenHash":  "",
-				"leaseExpiresAt":  nil,
-				"nextAttemptAt":   nil,
-			}, "$inc": bson.M{"dispatchVersion": 1}},
+			bson.M{
+				"_id":    id,
+				"status": job.Status,
+			},
+			bson.M{
+				"$set": bson.M{
+					"status":          jobs.StatusCancelled,
+					"cancelRequested": true,
+					"updatedAt":       now,
+					"completedAt":     now,
+					"leaseOwner":      "",
+					"leaseTokenHash":  "",
+					"leaseExpiresAt":  nil,
+					"lastHeartbeatAt": nil,
+					"nextAttemptAt":   nil,
+				},
+				"$inc": bson.M{
+					"dispatchVersion": 1,
+				},
+			},
 		)
 		if err != nil {
 			return nil, err
+		}
+
+		if result.MatchedCount != 1 {
+			return nil, fmt.Errorf("job changed before cancellation")
 		}
 
 		_, err = r.documentCol.UpdateOne(
 			txCtx,
-			bson.M{"_id": job.DocumentID, "currentJobId": id},
-			bson.M{"$set": bson.M{
-				"processing.status": "cancelled",
-				"updatedAt":         now,
-			}},
+			bson.M{
+				"_id":          job.DocumentID,
+				"currentJobId": id,
+			},
+			bson.M{
+				"$set": bson.M{
+					"processing.status": "cancelled",
+					"updatedAt":         now,
+				},
+			},
 		)
 		if err != nil {
 			return nil, err
 		}
 
-		if err := r.writeAudit(txCtx, job.DocumentID, "processing_job.cancelled", id,
-			bson.M{"previousStatus": job.Status}); err != nil {
+		if err := r.writeAudit(
+			txCtx,
+			job.DocumentID,
+			"processing_job.cancelled",
+			id,
+			bson.M{
+				"previousStatus": job.Status,
+			},
+		); err != nil {
 			return nil, err
 		}
+
 		return nil, nil
 	})
+
 	if err != nil {
 		return fmt.Errorf("cancel job transaction: %w", err)
 	}
+
 	return nil
 }
 
@@ -804,14 +836,14 @@ func (r *ProcessingJobRepository) writeDispatchEvent(
 	}
 
 	event := &models.OutboxEvent{
-		ID:            bson.NewObjectID(),
-		EventType:     eventType,
-		AggregateID:   job.ID.Hex(),
-		Payload:       payload,
-		Status:        "pending",
-		Attempts:      0,
-		NextAttemptAt: notBefore,
-		CreatedAt:     time.Now().UTC(),
+		ID:          bson.NewObjectID(),
+		EventType:   eventType,
+		AggregateID: job.ID.Hex(),
+		Payload:     payload,
+		Status:      "pending",
+		Attempts:    0,
+		ScheduledAt: notBefore,
+		CreatedAt:   time.Now().UTC(),
 	}
 
 	_, err := r.database.Collection("outbox_events").InsertOne(ctx, event)
