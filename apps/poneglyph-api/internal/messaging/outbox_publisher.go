@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"strconv"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -19,9 +20,17 @@ import (
 var ErrNoPendingOutbox = errors.New("no pending outbox event")
 
 type OutboxPublisher struct {
-	db     *mongo.Database
-	rabbit *RabbitMQ
-	log    *slog.Logger
+	db               *mongo.Database
+	rabbit           *RabbitMQ
+	log              *slog.Logger
+	publishConfirmed func(
+		context.Context,
+		string,
+		string,
+		string,
+		string,
+		[]byte,
+	) error
 }
 
 func NewOutboxPublisher(
@@ -30,9 +39,10 @@ func NewOutboxPublisher(
 	log *slog.Logger,
 ) *OutboxPublisher {
 	return &OutboxPublisher{
-		db:     db,
-		rabbit: rabbit,
-		log:    log,
+		db:               db,
+		rabbit:           rabbit,
+		log:              log,
+		publishConfirmed: rabbit.PublishConfirmed,
 	}
 }
 
@@ -65,6 +75,37 @@ func (p *OutboxPublisher) Run(ctx context.Context) {
 	}
 }
 
+func (p *OutboxPublisher) routingForEvent(
+	event *models.OutboxEvent,
+	now time.Time,
+) (string, string, error) {
+	if event.EventType != "processing.job_retry_requested" {
+		return p.rabbit.RoutingKey, "", nil
+	}
+
+	if event.ScheduledAt == nil {
+		return "", "", fmt.Errorf(
+			"retry event %s has no scheduledAt",
+			event.ID.Hex(),
+		)
+	}
+
+	remaining := event.ScheduledAt.Sub(now)
+
+	// Already due: bypass the delay queue entirely.
+	if remaining <= 0 {
+		return p.rabbit.RetryReadyRoutingKey, "", nil
+	}
+
+	// Future retry: publish to the delay queue with a per-message TTL.
+	// Round up to milliseconds to avoid early delivery.
+	milliseconds := (remaining + time.Millisecond - 1) / time.Millisecond
+
+	return p.rabbit.RetryDelayRoutingKey,
+		strconv.FormatInt(int64(milliseconds), 10),
+		nil
+}
+
 func (p *OutboxPublisher) PublishOne(ctx context.Context) error {
 	now := time.Now().UTC()
 
@@ -85,11 +126,14 @@ func (p *OutboxPublisher) PublishOne(ctx context.Context) error {
 		},
 	}
 
+	leaseToken := bson.NewObjectID().Hex()
+
 	update := bson.M{
 		"$set": bson.M{
 			"status":         "publishing",
 			"lockedAt":       now,
 			"leaseExpiresAt": now.Add(30 * time.Second),
+			"leaseToken":     leaseToken,
 		},
 		"$inc": bson.M{"attempts": 1},
 	}
@@ -127,12 +171,21 @@ func (p *OutboxPublisher) PublishOne(ctx context.Context) error {
 		return fmt.Errorf("encode outbox event: %w", err)
 	}
 
+	routingKey, expiration, err := p.routingForEvent(&event, time.Now().UTC())
+	if err != nil {
+		p.release(ctx, &event)
+		return fmt.Errorf("prepare outbox event routing: %w", err)
+	}
+
 	publishCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	if err := p.rabbit.PublishConfirmed(
+	if err := p.publishConfirmed(
 		publishCtx,
 		event.EventType,
+		routingKey,
+		event.ID.Hex(),
+		expiration,
 		message,
 	); err != nil {
 		p.release(ctx, &event)
@@ -144,9 +197,9 @@ func (p *OutboxPublisher) PublishOne(ctx context.Context) error {
 	result, err := p.db.Collection("outbox_events").UpdateOne(
 		ctx,
 		bson.M{
-			"_id":      event.ID,
-			"status":   "publishing",
-			"lockedAt": event.LockedAt,
+			"_id":        event.ID,
+			"status":     "publishing",
+			"leaseToken": event.LeaseToken,
 		},
 		bson.M{
 			"$set": bson.M{
@@ -157,6 +210,7 @@ func (p *OutboxPublisher) PublishOne(ctx context.Context) error {
 				"lockedAt":       "",
 				"leaseExpiresAt": "",
 				"nextAttemptAt":  "",
+				"leaseToken":     "",
 			},
 		},
 	)
@@ -193,9 +247,9 @@ func (p *OutboxPublisher) release(
 	_, err := p.db.Collection("outbox_events").UpdateOne(
 		ctx,
 		bson.M{
-			"_id":      event.ID,
-			"status":   "publishing",
-			"lockedAt": event.LockedAt,
+			"_id":        event.ID,
+			"status":     "publishing",
+			"leaseToken": event.LeaseToken,
 		},
 		bson.M{
 			"$set": bson.M{
@@ -205,6 +259,7 @@ func (p *OutboxPublisher) release(
 			"$unset": bson.M{
 				"lockedAt":       "",
 				"leaseExpiresAt": "",
+				"leaseToken":     "",
 			},
 		},
 	)

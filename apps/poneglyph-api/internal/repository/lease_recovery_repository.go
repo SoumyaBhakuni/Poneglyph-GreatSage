@@ -101,7 +101,6 @@ func (r *ProcessingJobRepository) recoverOneExpiredLease(
 
 			if err != nil {
 				if err == mongo.ErrNoDocuments {
-					// Another operation already recovered or cancelled it.
 					return nil, nil
 				}
 				return nil, fmt.Errorf("load expired job: %w", err)
@@ -124,34 +123,59 @@ func (r *ProcessingJobRepository) recoverOneExpiredLease(
 			job.FailureReason = last.ErrorMessage
 			job.UpdatedAt = now
 			job.LeaseOwner = ""
+			job.LeaseTokenHash = ""
 			job.LeaseExpiresAt = nil
 			job.LastHeartbeatAt = nil
-
-			// Increment the version to fence off old dispatch messages.
 			job.DispatchVersion++
 
+			// Determine whether this job still owns an active document.
+			var document models.Document
+			documentErr := r.documentCol.FindOne(
+				txCtx,
+				bson.M{"_id": job.DocumentID},
+			).Decode(&document)
+
+			staleReason := ""
+
+			if documentErr == mongo.ErrNoDocuments {
+				staleReason = "document_missing"
+			} else if documentErr != nil {
+				return nil, fmt.Errorf("load job document: %w", documentErr)
+			} else if document.DeletionStatus != "active" {
+				staleReason = "document_not_active"
+			} else if document.CurrentJobID == nil ||
+				*document.CurrentJobID != job.ID {
+				staleReason = "job_superseded"
+			}
+
 			var action string
-			var documentStatus string
-			var terminalReason string
 
-			if job.Attempt < job.MaxAttempts {
-				next := now.Add(retryDelay(job.Attempt))
-
-				job.Status = jobs.StatusQueued
-				job.NextAttemptAt = &next
-				job.CompletedAt = nil
-
-				action = "processing_job.retry_scheduled"
-				documentStatus = "queued"
-				terminalReason = ""
-			} else {
-				job.Status = jobs.StatusDeadLettered
-				job.NextAttemptAt = nil
+			if staleReason != "" {
+				// This job no longer owns an active document.
+				// Cancel it without touching the document or scheduling a retry.
+				job.Status = jobs.StatusCancelled
+				job.CancelRequested = true
 				job.CompletedAt = &now
+				job.NextAttemptAt = nil
 
-				action = "processing_job.dead_lettered"
-				documentStatus = "failed"
-				terminalReason = "retries_exhausted"
+				action = "processing_job.cancelled"
+			} else {
+				// Normal expired-lease recovery.
+				if job.Attempt < job.MaxAttempts {
+					next := now.Add(retryDelay(job.Attempt))
+
+					job.Status = jobs.StatusQueued
+					job.NextAttemptAt = &next
+					job.CompletedAt = nil
+
+					action = "processing_job.retry_scheduled"
+				} else {
+					job.Status = jobs.StatusDeadLettered
+					job.NextAttemptAt = nil
+					job.CompletedAt = &now
+
+					action = "processing_job.dead_lettered"
+				}
 			}
 
 			jobResult, err := r.jobCol.UpdateOne(
@@ -170,6 +194,7 @@ func (r *ProcessingJobRepository) recoverOneExpiredLease(
 						"updatedAt":       now,
 						"nextAttemptAt":   job.NextAttemptAt,
 						"dispatchVersion": job.DispatchVersion,
+						"cancelRequested": job.CancelRequested,
 						"leaseOwner":      "",
 						"leaseTokenHash":  "",
 						"leaseExpiresAt":  nil,
@@ -185,29 +210,57 @@ func (r *ProcessingJobRepository) recoverOneExpiredLease(
 				return nil, nil
 			}
 
-			documentResult, err := r.documentCol.UpdateOne(
-				txCtx,
-				bson.M{
-					"_id":            job.DocumentID,
-					"currentJobId":   job.ID,
-					"deletionStatus": "active",
-				},
-				bson.M{
-					"$set": bson.M{
-						"processing.status":         documentStatus,
-						"processing.terminalReason": terminalReason,
-						"updatedAt":                 now,
+			if staleReason == "" {
+				var documentStatus string
+				var terminalReason string
+
+				if job.Status == jobs.StatusQueued {
+					documentStatus = "queued"
+				} else {
+					documentStatus = "failed"
+					terminalReason = "retries_exhausted"
+				}
+
+				documentResult, err := r.documentCol.UpdateOne(
+					txCtx,
+					bson.M{
+						"_id":            job.DocumentID,
+						"currentJobId":   job.ID,
+						"deletionStatus": "active",
 					},
-				},
-			)
-			if err != nil {
-				return nil, fmt.Errorf("update document processing state: %w", err)
+					bson.M{
+						"$set": bson.M{
+							"processing.status":         documentStatus,
+							"processing.terminalReason": terminalReason,
+							"updatedAt":                 now,
+						},
+					},
+				)
+				if err != nil {
+					return nil, fmt.Errorf(
+						"update document processing state: %w",
+						err,
+					)
+				}
+
+				if documentResult.MatchedCount != 1 {
+					return nil, fmt.Errorf(
+						"document changed during lease recovery",
+					)
+				}
 			}
 
-			if documentResult.MatchedCount != 1 {
-				return nil, fmt.Errorf(
-					"document is no longer active or job is no longer current",
-				)
+			details := bson.M{
+				"attempt":         job.Attempt,
+				"status":          job.Status,
+				"errorCode":       "worker_lease_expired",
+				"dispatchVersion": job.DispatchVersion,
+			}
+
+			if staleReason != "" {
+				details["reason"] = staleReason
+			} else {
+				details["nextAttemptAt"] = job.NextAttemptAt
 			}
 
 			if err := r.writeAudit(
@@ -215,13 +268,7 @@ func (r *ProcessingJobRepository) recoverOneExpiredLease(
 				job.DocumentID,
 				action,
 				job.ID,
-				bson.M{
-					"attempt":         job.Attempt,
-					"status":          job.Status,
-					"errorCode":       "worker_lease_expired",
-					"dispatchVersion": job.DispatchVersion,
-					"nextAttemptAt":   job.NextAttemptAt,
-				},
+				details,
 			); err != nil {
 				return nil, fmt.Errorf("write lease recovery audit: %w", err)
 			}
@@ -233,7 +280,10 @@ func (r *ProcessingJobRepository) recoverOneExpiredLease(
 					"processing.job_retry_requested",
 					job.NextAttemptAt,
 				); err != nil {
-					return nil, fmt.Errorf("create recovery dispatch event: %w", err)
+					return nil, fmt.Errorf(
+						"create recovery dispatch event: %w",
+						err,
+					)
 				}
 			}
 

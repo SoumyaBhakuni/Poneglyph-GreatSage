@@ -94,6 +94,17 @@ services:
       - "127.0.0.1:8888:8888"
     volumes:
       - seaweedfs_data:/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          curl --fail --silent --show-error
+          http://127.0.0.1:9333/cluster/status
+          | grep -q '"IsLeader":true'
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
 
 volumes:
   mongodb_data:
