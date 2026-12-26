@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -76,7 +77,6 @@ func run() error {
 		}
 	}
 
-	// Initialize SeaweedFS S3-compatible storage.
 	objectStorage, err := storage.NewS3Storage(storage.Config{
 		Endpoint:        cfg.S3Endpoint,
 		Region:          cfg.S3Region,
@@ -109,7 +109,6 @@ func run() error {
 		slog.String("bucket", cfg.S3Bucket),
 	)
 
-	// Run MongoDB migrations before accepting HTTP requests.
 	migrationCtx, migrationCancel := context.WithTimeout(
 		startupCtx,
 		60*time.Second,
@@ -139,15 +138,6 @@ func run() error {
 		closeDatabase()
 		return err
 	}
-
-	defer func() {
-		if err := rabbit.Close(); err != nil {
-			log.Error(
-				"Failed to close RabbitMQ",
-				slog.String("error", err.Error()),
-			)
-		}
-	}()
 
 	log.Info(
 		"RabbitMQ connection established",
@@ -195,21 +185,45 @@ func run() error {
 	)
 	defer stop()
 
+	// Outbox publisher.
 	outboxPublisher := messaging.NewOutboxPublisher(
 		db.Database,
 		rabbit,
 		log,
 	)
 
-	go outboxPublisher.Run(signalCtx)
+	outboxPublisherDone := make(chan struct{})
+
+	go func() {
+		defer close(outboxPublisherDone)
+		outboxPublisher.Run(signalCtx)
+	}()
 
 	log.Info("Outbox publisher started")
 
+	// Processing job repository.
 	processingJobRepository := repository.NewProcessingJobRepository(
 		db.Database,
 		db.Client,
 	)
 
+	// Retry dispatcher.
+	retryDispatcher := messaging.NewRetryDispatcher(
+		db.Database,
+		rabbit,
+		log,
+	)
+
+	retryDispatcherDone := make(chan struct{})
+
+	go func() {
+		defer close(retryDispatcherDone)
+		retryDispatcher.Run(signalCtx)
+	}()
+
+	log.Info("Retry dispatcher started")
+
+	// Lease recovery.
 	leaseRecovery := recovery.NewLeaseRecoveryService(
 		processingJobRepository,
 		log,
@@ -222,24 +236,106 @@ func run() error {
 		leaseRecovery.Run(signalCtx)
 	}()
 
+	// Wait for either an operating-system shutdown signal
+	// or an HTTP server failure.
 	select {
-	case err := <-serverErrors:
+	case serverErr := <-serverErrors:
 		stop()
+
+		log.Info("HTTP server failed; stopping application")
+
+		httpErr := stopHTTPServer(
+			server,
+			cfg.ShutdownTimeout,
+			log,
+		)
+
+		<-outboxPublisherDone
 		<-leaseRecoveryDone
-		shutdown(server, db, cfg.ShutdownTimeout, log)
-		return err
+		<-retryDispatcherDone
+
+		infraErr := shutdown(
+			rabbit,
+			db,
+			cfg.ShutdownTimeout,
+			log,
+		)
+
+		if httpErr != nil {
+			return fmt.Errorf(
+				"HTTP shutdown: %v; server error: %w",
+				httpErr,
+				serverErr,
+			)
+		}
+
+		if infraErr != nil {
+			return fmt.Errorf(
+				"shutdown after server error: %v; shutdown: %w",
+				serverErr,
+				infraErr,
+			)
+		}
+
+		return serverErr
 
 	case <-signalCtx.Done():
 		log.Info("Shutdown signal received")
 	}
 
-	<-leaseRecoveryDone
+	// Stop accepting new HTTP requests.
+	httpErr := stopHTTPServer(
+		server,
+		cfg.ShutdownTimeout,
+		log,
+	)
 
-	return shutdown(server, db, cfg.ShutdownTimeout, log)
+	// Wait for all background workers.
+	<-outboxPublisherDone
+	<-leaseRecoveryDone
+	<-retryDispatcherDone
+
+	// Close shared infrastructure only after workers stop.
+	infraErr := shutdown(
+		rabbit,
+		db,
+		cfg.ShutdownTimeout,
+		log,
+	)
+
+	if httpErr != nil {
+		return httpErr
+	}
+
+	return infraErr
+}
+
+func stopHTTPServer(
+	server *http.Server,
+	timeout time.Duration,
+	log *slog.Logger,
+) error {
+	ctx, cancel := context.WithTimeout(
+		context.Background(),
+		timeout,
+	)
+	defer cancel()
+
+	if err := server.Shutdown(ctx); err != nil {
+		log.Error(
+			"HTTP server graceful shutdown failed",
+			slog.String("error", err.Error()),
+		)
+		return err
+	}
+
+	log.Info("HTTP server stopped")
+
+	return nil
 }
 
 func shutdown(
-	server *http.Server,
+	rabbit *messaging.RabbitMQ,
 	db *database.MongoDB,
 	timeout time.Duration,
 	log *slog.Logger,
@@ -250,13 +346,13 @@ func shutdown(
 	)
 	defer cancel()
 
-	log.Info("Starting graceful shutdown")
+	log.Info("Closing application infrastructure")
 
 	var shutdownErr error
 
-	if err := server.Shutdown(ctx); err != nil {
+	if err := rabbit.Close(); err != nil {
 		log.Error(
-			"HTTP server graceful shutdown failed",
+			"RabbitMQ shutdown failed",
 			slog.String("error", err.Error()),
 		)
 		shutdownErr = err

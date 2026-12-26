@@ -241,10 +241,13 @@ type OutboxEvent struct {
 
 	Attempts int `bson:"attempts" json:"attempts"`
 
+	ScheduledAt   *time.Time `bson:"scheduledAt,omitempty" json:"scheduledAt,omitempty"`
 	NextAttemptAt *time.Time `bson:"nextAttemptAt,omitempty" json:"nextAttemptAt,omitempty"`
 
 	LockedAt       *time.Time `bson:"lockedAt,omitempty" json:"lockedAt,omitempty"`
 	LeaseExpiresAt *time.Time `bson:"leaseExpiresAt,omitempty" json:"leaseExpiresAt,omitempty"`
+
+	LeaseToken string `bson:"leaseToken,omitempty" json:"-"`
 
 	CreatedAt   time.Time  `bson:"createdAt" json:"createdAt"`
 	PublishedAt *time.Time `bson:"publishedAt,omitempty" json:"publishedAt,omitempty"`
