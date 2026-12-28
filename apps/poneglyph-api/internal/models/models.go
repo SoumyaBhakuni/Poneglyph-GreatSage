@@ -163,20 +163,114 @@ type ExtractionResult struct {
 }
 
 // -----------------------------------------------------------------------------
+// Canonical knowledge: constants, evidence and provenance
+// -----------------------------------------------------------------------------
+
+const (
+	EntityStatusActive   = "active"
+	EntityStatusMerged   = "merged"
+	EntityStatusArchived = "archived"
+
+	RelationshipStatusActive     = "active"
+	RelationshipStatusInactive   = "inactive"
+	RelationshipStatusSuperseded = "superseded"
+
+	KnowledgeVerificationNotReviewed = "not_reviewed"
+	KnowledgeVerificationPending     = "pending_review"
+	KnowledgeVerificationApproved    = "approved"
+	KnowledgeVerificationRejected    = "rejected"
+
+	KnowledgeOriginAISuggestion    = "ai_suggestion"
+	KnowledgeOriginHumanCorrection = "human_correction"
+	KnowledgeOriginManualEntry     = "manual_entry"
+	KnowledgeOriginSystemMigration = "system_migration"
+
+	ResolutionMethodExactIdentifier = "exact_identifier"
+	ResolutionMethodNormalizedName  = "normalized_name"
+	ResolutionMethodAlias           = "alias"
+	ResolutionMethodAttribute       = "attribute"
+	ResolutionMethodContext         = "context"
+	ResolutionMethodSimilarity      = "similarity"
+
+	ResolutionCandidatePending    = "pending"
+	ResolutionCandidateAccepted   = "accepted"
+	ResolutionCandidateRejected   = "rejected"
+	ResolutionCandidateDeferred   = "deferred"
+	ResolutionCandidateSuperseded = "superseded"
+
+	MergeSuggestionPending  = "pending"
+	MergeSuggestionApproved = "approved"
+	MergeSuggestionRejected = "rejected"
+	MergeSuggestionApplied  = "applied"
+	MergeSuggestionReversed = "reversed"
+
+	KnowledgeTargetEntity       = "entity"
+	KnowledgeTargetRelationship = "relationship"
+)
+
+// KnowledgeEvidence is a source-grounded reference. PageNumber is 1-based.
+type KnowledgeEvidence struct {
+	ID                 string         `bson:"id,omitempty" json:"id,omitempty"`
+	EvidenceType       string         `bson:"evidenceType,omitempty" json:"evidenceType,omitempty"`
+	SourceDocumentID   bson.ObjectID  `bson:"sourceDocumentId" json:"sourceDocumentId"`
+	ExtractionResultID *bson.ObjectID `bson:"extractionResultId,omitempty" json:"extractionResultId,omitempty"`
+	PageNumber         *int           `bson:"pageNumber,omitempty" json:"pageNumber,omitempty"`
+	Text               string         `bson:"text,omitempty" json:"text,omitempty"`
+	FieldPath          string         `bson:"fieldPath,omitempty" json:"fieldPath,omitempty"`
+	ChunkID            string         `bson:"chunkId,omitempty" json:"chunkId,omitempty"`
+	BoundingBox        *BoundingBox   `bson:"boundingBox,omitempty" json:"boundingBox,omitempty"`
+	Confidence         *float64       `bson:"confidence,omitempty" json:"confidence,omitempty"`
+	RecordedAt         time.Time      `bson:"recordedAt" json:"recordedAt"`
+}
+
+// KnowledgeProvenance is append-oriented: corrections add provenance instead
+// of erasing the origin of earlier assertions.
+type KnowledgeProvenance struct {
+	Origin             string         `bson:"origin" json:"origin"`
+	SourceService      string         `bson:"sourceService,omitempty" json:"sourceService,omitempty"`
+	SourceDocumentID   *bson.ObjectID `bson:"sourceDocumentId,omitempty" json:"sourceDocumentId,omitempty"`
+	ExtractionResultID *bson.ObjectID `bson:"extractionResultId,omitempty" json:"extractionResultId,omitempty"`
+	JobID              *bson.ObjectID `bson:"jobId,omitempty" json:"jobId,omitempty"`
+	ModelVersion       string         `bson:"modelVersion,omitempty" json:"modelVersion,omitempty"`
+	PromptVersion      string         `bson:"promptVersion,omitempty" json:"promptVersion,omitempty"`
+	SchemaVersion      string         `bson:"schemaVersion,omitempty" json:"schemaVersion,omitempty"`
+	Actor              string         `bson:"actor,omitempty" json:"actor,omitempty"`
+	Reason             string         `bson:"reason,omitempty" json:"reason,omitempty"`
+	RecordedAt         time.Time      `bson:"recordedAt" json:"recordedAt"`
+}
+
+type KnowledgeVerification struct {
+	Status          string     `bson:"status" json:"status"`
+	VerifiedAt      *time.Time `bson:"verifiedAt,omitempty" json:"verifiedAt,omitempty"`
+	VerifiedBy      string     `bson:"verifiedBy,omitempty" json:"verifiedBy,omitempty"`
+	RejectionReason string     `bson:"rejectionReason,omitempty" json:"rejectionReason,omitempty"`
+}
+
+// -----------------------------------------------------------------------------
 // Entities
 // -----------------------------------------------------------------------------
 
 type Entity struct {
-	ID bson.ObjectID `bson:"_id,omitempty" json:"id"`
+	ID            bson.ObjectID `bson:"_id,omitempty" json:"id"`
+	EntityType    string        `bson:"entityType" json:"entityType"`
+	CanonicalName string        `bson:"canonicalName" json:"canonicalName"`
+	Aliases       []string      `bson:"aliases" json:"aliases"`
 
-	EntityType string `bson:"entityType" json:"entityType"`
+	// Normalized values are maintained by the knowledge service for lookup.
+	NormalizedName    string   `bson:"normalizedName,omitempty" json:"normalizedName,omitempty"`
+	NormalizedAliases []string `bson:"normalizedAliases,omitempty" json:"normalizedAliases,omitempty"`
 
-	CanonicalName string   `bson:"canonicalName" json:"canonicalName"`
-	Aliases       []string `bson:"aliases" json:"aliases"`
+	Attributes          bson.M                `bson:"attributes,omitempty" json:"attributes,omitempty"`
+	SourceDocumentIDs   []bson.ObjectID       `bson:"sourceDocumentIds,omitempty" json:"sourceDocumentIds,omitempty"`
+	ExtractionResultIDs []bson.ObjectID       `bson:"extractionResultIds,omitempty" json:"extractionResultIds,omitempty"`
+	Evidence            []KnowledgeEvidence   `bson:"evidence,omitempty" json:"evidence,omitempty"`
+	Provenance          []KnowledgeProvenance `bson:"provenance,omitempty" json:"provenance,omitempty"`
 
-	Attributes bson.M `bson:"attributes,omitempty" json:"attributes,omitempty"`
-
-	Status string `bson:"status" json:"status"`
+	Status       string                `bson:"status" json:"status"`
+	Verification KnowledgeVerification `bson:"verification,omitempty" json:"verification,omitempty"`
+	// Merged entities remain stored as redirects/history; they are not deleted.
+	MergedIntoID *bson.ObjectID `bson:"mergedIntoId,omitempty" json:"mergedIntoId,omitempty"`
+	Version      int64          `bson:"version,omitempty" json:"version,omitempty"`
 
 	CreatedAt time.Time `bson:"createdAt" json:"createdAt"`
 	UpdatedAt time.Time `bson:"updatedAt" json:"updatedAt"`
@@ -187,21 +281,124 @@ type Entity struct {
 // -----------------------------------------------------------------------------
 
 type Relationship struct {
-	ID bson.ObjectID `bson:"_id,omitempty" json:"id"`
+	ID               bson.ObjectID `bson:"_id,omitempty" json:"id"`
+	FromEntityID     bson.ObjectID `bson:"fromEntityId" json:"fromEntityId"`
+	ToEntityID       bson.ObjectID `bson:"toEntityId" json:"toEntityId"`
+	RelationshipType string        `bson:"relationshipType" json:"relationshipType"`
+	// Endpoints remain authoritative; Direction describes their semantics.
+	Direction  string `bson:"direction,omitempty" json:"direction,omitempty"`
+	Attributes bson.M `bson:"attributes,omitempty" json:"attributes,omitempty"`
+	Status     string `bson:"status" json:"status"`
 
-	FromEntityID bson.ObjectID `bson:"fromEntityId" json:"fromEntityId"`
-	ToEntityID   bson.ObjectID `bson:"toEntityId" json:"toEntityId"`
+	SourceDocumentIDs   []bson.ObjectID `bson:"sourceDocumentIds" json:"sourceDocumentIds"`
+	ExtractionResultIDs []bson.ObjectID `bson:"extractionResultIds,omitempty" json:"extractionResultIds,omitempty"`
+	// Evidence preserves the legacy BSON document representation. New structured
+	// source references are stored separately in EvidenceRefs.
+	Evidence     bson.M                `bson:"evidence,omitempty" json:"evidence,omitempty"`
+	EvidenceRefs []KnowledgeEvidence   `bson:"evidenceRefs,omitempty" json:"evidenceRefs,omitempty"`
+	Provenance   []KnowledgeProvenance `bson:"provenance,omitempty" json:"provenance,omitempty"`
+	Verification KnowledgeVerification `bson:"verification,omitempty" json:"verification,omitempty"`
 
-	RelationshipType string `bson:"relationshipType" json:"relationshipType"`
+	CreatedAt     time.Time  `bson:"createdAt" json:"createdAt"`
+	UpdatedAt     time.Time  `bson:"updatedAt" json:"updatedAt"`
+	DeactivatedAt *time.Time `bson:"deactivatedAt,omitempty" json:"deactivatedAt,omitempty"`
+	Version       int64      `bson:"version,omitempty" json:"version,omitempty"`
+}
 
-	Status string `bson:"status" json:"status"`
+// -----------------------------------------------------------------------------
+// Entity resolution
+// -----------------------------------------------------------------------------
 
-	SourceDocumentIDs []bson.ObjectID `bson:"sourceDocumentIds" json:"sourceDocumentIds"`
+type EntityResolutionSignal struct {
+	Method       string  `bson:"method" json:"method"`
+	MatchedValue string  `bson:"matchedValue,omitempty" json:"matchedValue,omitempty"`
+	Score        float64 `bson:"score" json:"score"`
+	Explanation  string  `bson:"explanation,omitempty" json:"explanation,omitempty"`
+}
 
-	Evidence bson.M `bson:"evidence,omitempty" json:"evidence,omitempty"`
+// A candidate ranks a possible identity match; it never merges entities itself.
+type EntityResolutionCandidate struct {
+	ID             bson.ObjectID            `bson:"_id,omitempty" json:"id"`
+	EntityAID      bson.ObjectID            `bson:"entityAId" json:"entityAId"`
+	EntityBID      bson.ObjectID            `bson:"entityBId" json:"entityBId"`
+	Score          float64                  `bson:"score" json:"score"`
+	Signals        []EntityResolutionSignal `bson:"signals,omitempty" json:"signals,omitempty"`
+	Evidence       []KnowledgeEvidence      `bson:"evidence,omitempty" json:"evidence,omitempty"`
+	Status         string                   `bson:"status" json:"status"`
+	DecisionReason string                   `bson:"decisionReason,omitempty" json:"decisionReason,omitempty"`
+	DecidedAt      *time.Time               `bson:"decidedAt,omitempty" json:"decidedAt,omitempty"`
+	DecidedBy      string                   `bson:"decidedBy,omitempty" json:"decidedBy,omitempty"`
+	CreatedAt      time.Time                `bson:"createdAt" json:"createdAt"`
+	UpdatedAt      time.Time                `bson:"updatedAt" json:"updatedAt"`
+}
+
+// -----------------------------------------------------------------------------
+// Entity merge suggestions and records
+// -----------------------------------------------------------------------------
+
+type EntityMergeSuggestion struct {
+	ID           bson.ObjectID `bson:"_id,omitempty" json:"id"`
+	EntityAID    bson.ObjectID `bson:"entityAId" json:"entityAId"`
+	EntityBID    bson.ObjectID `bson:"entityBId" json:"entityBId"`
+	EvidenceHash string        `bson:"evidenceHash" json:"evidenceHash"`
+
+	// Evidence is retained for legacy records; structured refs are preferred.
+	Evidence        bson.M                   `bson:"evidence,omitempty" json:"evidence,omitempty"`
+	EvidenceRefs    []KnowledgeEvidence      `bson:"evidenceRefs,omitempty" json:"evidenceRefs,omitempty"`
+	MatchSignals    []EntityResolutionSignal `bson:"matchSignals,omitempty" json:"matchSignals,omitempty"`
+	SimilarityScore *float64                 `bson:"similarityScore,omitempty" json:"similarityScore,omitempty"`
+
+	Status         string         `bson:"status" json:"status"`
+	DecisionReason string         `bson:"decisionReason,omitempty" json:"decisionReason,omitempty"`
+	DecidedAt      *time.Time     `bson:"decidedAt,omitempty" json:"decidedAt,omitempty"`
+	DecidedBy      string         `bson:"decidedBy,omitempty" json:"decidedBy,omitempty"`
+	AppliedMergeID *bson.ObjectID `bson:"appliedMergeId,omitempty" json:"appliedMergeId,omitempty"`
 
 	CreatedAt time.Time `bson:"createdAt" json:"createdAt"`
 	UpdatedAt time.Time `bson:"updatedAt" json:"updatedAt"`
+}
+
+type EntityMergeRelationshipChange struct {
+	RelationshipID       bson.ObjectID `bson:"relationshipId" json:"relationshipId"`
+	PreviousFromEntityID bson.ObjectID `bson:"previousFromEntityId" json:"previousFromEntityId"`
+	PreviousToEntityID   bson.ObjectID `bson:"previousToEntityId" json:"previousToEntityId"`
+	MergedFromEntityID   bson.ObjectID `bson:"mergedFromEntityId" json:"mergedFromEntityId"`
+	MergedToEntityID     bson.ObjectID `bson:"mergedToEntityId" json:"mergedToEntityId"`
+}
+
+// New merges should store pre-merge snapshots and endpoint changes to enable
+// audited reversal. Snapshot fields remain optional for legacy records.
+type EntityMergeRecord struct {
+	ID                    bson.ObjectID                   `bson:"_id,omitempty" json:"id"`
+	SurvivingEntityID     bson.ObjectID                   `bson:"survivingEntityId" json:"survivingEntityId"`
+	AbsorbedEntityID      bson.ObjectID                   `bson:"absorbedEntityId" json:"absorbedEntityId"`
+	SuggestionID          *bson.ObjectID                  `bson:"suggestionId,omitempty" json:"suggestionId,omitempty"`
+	Reason                string                          `bson:"reason,omitempty" json:"reason,omitempty"`
+	ApprovedBy            string                          `bson:"approvedBy,omitempty" json:"approvedBy,omitempty"`
+	ApprovedAt            *time.Time                      `bson:"approvedAt,omitempty" json:"approvedAt,omitempty"`
+	SurvivingEntityBefore *Entity                         `bson:"survivingEntityBefore,omitempty" json:"survivingEntityBefore,omitempty"`
+	AbsorbedEntityBefore  *Entity                         `bson:"absorbedEntityBefore,omitempty" json:"absorbedEntityBefore,omitempty"`
+	RelationshipChanges   []EntityMergeRelationshipChange `bson:"relationshipChanges,omitempty" json:"relationshipChanges,omitempty"`
+	ReversedAt            *time.Time                      `bson:"reversedAt,omitempty" json:"reversedAt,omitempty"`
+	ReversedBy            string                          `bson:"reversedBy,omitempty" json:"reversedBy,omitempty"`
+	ReversalReason        string                          `bson:"reversalReason,omitempty" json:"reversalReason,omitempty"`
+	CreatedAt             time.Time                       `bson:"createdAt" json:"createdAt"`
+}
+
+// -----------------------------------------------------------------------------
+// Append-only knowledge history
+// -----------------------------------------------------------------------------
+
+type KnowledgeHistoryEntry struct {
+	ID         bson.ObjectID       `bson:"_id,omitempty" json:"id"`
+	TargetType string              `bson:"targetType" json:"targetType"`
+	TargetID   bson.ObjectID       `bson:"targetId" json:"targetId"`
+	Action     string              `bson:"action" json:"action"`
+	Before     bson.M              `bson:"before,omitempty" json:"before,omitempty"`
+	After      bson.M              `bson:"after,omitempty" json:"after,omitempty"`
+	Provenance KnowledgeProvenance `bson:"provenance" json:"provenance"`
+	Reason     string              `bson:"reason,omitempty" json:"reason,omitempty"`
+	CreatedAt  time.Time           `bson:"createdAt" json:"createdAt"`
 }
 
 // -----------------------------------------------------------------------------
@@ -282,39 +479,4 @@ type AppSettings struct {
 	MaxPages      int `bson:"maxPages" json:"maxPages"`
 
 	UpdatedAt time.Time `bson:"updatedAt" json:"updatedAt"`
-}
-
-// -----------------------------------------------------------------------------
-// Entity merge suggestions
-// -----------------------------------------------------------------------------
-
-type EntityMergeSuggestion struct {
-	ID bson.ObjectID `bson:"_id,omitempty" json:"id"`
-
-	EntityAID bson.ObjectID `bson:"entityAId" json:"entityAId"`
-	EntityBID bson.ObjectID `bson:"entityBId" json:"entityBId"`
-
-	EvidenceHash string `bson:"evidenceHash" json:"evidenceHash"`
-
-	Evidence bson.M `bson:"evidence,omitempty" json:"evidence,omitempty"`
-
-	Status string `bson:"status" json:"status"`
-
-	CreatedAt time.Time `bson:"createdAt" json:"createdAt"`
-	UpdatedAt time.Time `bson:"updatedAt" json:"updatedAt"`
-}
-
-// -----------------------------------------------------------------------------
-// Entity merge records
-// -----------------------------------------------------------------------------
-
-type EntityMergeRecord struct {
-	ID bson.ObjectID `bson:"_id,omitempty" json:"id"`
-
-	SurvivingEntityID bson.ObjectID `bson:"survivingEntityId" json:"survivingEntityId"`
-	AbsorbedEntityID  bson.ObjectID `bson:"absorbedEntityId" json:"absorbedEntityId"`
-
-	Reason string `bson:"reason,omitempty" json:"reason,omitempty"`
-
-	CreatedAt time.Time `bson:"createdAt" json:"createdAt"`
 }
