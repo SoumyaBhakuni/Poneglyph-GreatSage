@@ -10,6 +10,7 @@ import (
 	"poneglyph-api/internal/config"
 	"poneglyph-api/internal/database"
 	"poneglyph-api/internal/http/handlers"
+	"poneglyph-api/internal/knowledge"
 	"poneglyph-api/internal/repository"
 	"poneglyph-api/internal/storage"
 )
@@ -106,6 +107,32 @@ func NewRouter(
 
 		processingJobs.POST("/:id/heartbeat", jobHandler.Heartbeat)
 	}
+
+	// Knowledge management repositories, services, and routes (Phase 5).
+	historyRepo := repository.NewKnowledgeHistoryRepository(db.Database)
+	entityRepo := repository.NewEntityRepository(db.Database, db.Client, historyRepo)
+	relRepo := repository.NewRelationshipRepository(db.Database, db.Client, historyRepo)
+	resRepo := repository.NewEntityResolutionRepository(db.Database)
+	mergeRepo := repository.NewEntityMergeRepository(db.Database, db.Client, historyRepo)
+
+	entityService := knowledge.NewEntityService(entityRepo, historyRepo, documentRepository)
+	relationshipService := knowledge.NewRelationshipService(relRepo, entityRepo, documentRepository)
+	resolutionService := knowledge.NewResolutionService(entityRepo, resRepo)
+	mergeService := knowledge.NewMergeService(entityRepo, resRepo, mergeRepo)
+
+	knowledgeHandler := handlers.NewKnowledgeHandler(
+		entityService,
+		entityRepo,
+		relationshipService,
+		relRepo,
+		resolutionService,
+		resRepo,
+		mergeService,
+		mergeRepo,
+	)
+
+	apiV1 := router.Group("/api/v1")
+	knowledgeHandler.RegisterRoutes(apiV1)
 
 	return router
 }
