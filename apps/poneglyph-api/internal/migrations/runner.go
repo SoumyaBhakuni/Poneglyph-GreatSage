@@ -26,6 +26,7 @@ var registeredMigrations = []Migration{
 	InitialIndexesMigration{},
 	ProcessingJobsMigration{},
 	OutboxMigration{},
+	KnowledgeManagementMigration{},
 }
 
 func Run(
