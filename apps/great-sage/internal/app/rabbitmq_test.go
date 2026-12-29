@@ -16,6 +16,7 @@ func TestEventBindingsUsePoneglyphV1RoutingKeys(t *testing.T) {
 		"great-sage.jobs.v1|processing.job_requested":              true,
 		"great-sage.jobs.v1|processing.job_retry_requested":        true,
 		"great-sage.jobs.v1|processing.job_manual_retry_requested": true,
+		"great-sage.jobs.v1|processing.job.retry.ready":            true,
 		"poneglyph.results.v1|poneglyph.results.v1":                true,
 		"poneglyph.feedback.v1|correction.feedback":                true,
 		"poneglyph.feedback.v1|feedback.revoked":                   true,

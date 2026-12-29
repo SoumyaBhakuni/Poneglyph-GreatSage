@@ -13,7 +13,7 @@ func TestRoutingForEvent(t *testing.T) {
 	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
 
 	rabbit := &RabbitMQ{
-		RoutingKey:           "processing.job",
+		RoutingKey:           "processing.job_requested",
 		RetryDelayRoutingKey: RetryDelayRoutingKey,
 		RetryReadyRoutingKey: RetryReadyRoutingKey,
 	}
@@ -35,7 +35,7 @@ func TestRoutingForEvent(t *testing.T) {
 				ID:        bson.NewObjectID(),
 				EventType: "processing.job_requested",
 			},
-			expectedKey: "processing.job",
+			expectedKey: "processing.job_requested",
 		},
 		{
 			name: "manual retry event",
@@ -43,7 +43,7 @@ func TestRoutingForEvent(t *testing.T) {
 				ID:        bson.NewObjectID(),
 				EventType: "processing.job_manual_retry_requested",
 			},
-			expectedKey: "processing.job",
+			expectedKey: "processing.job_manual_retry_requested",
 		},
 		{
 			name: "future automatic retry",

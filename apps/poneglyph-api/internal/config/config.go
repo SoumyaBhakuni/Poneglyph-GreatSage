@@ -56,8 +56,8 @@ func Load() (*Config, error) {
 		ShutdownTimeout:    15 * time.Second,
 		RabbitMQURL:        getEnv("RABBITMQ_URL", "amqp://guest:guest@127.0.0.1:5672/"),
 		RabbitMQExchange:   getEnv("RABBITMQ_EXCHANGE", "poneglyph.events"),
-		RabbitMQQueue:      getEnv("RABBITMQ_QUEUE", "great-sage.processing"),
-		RabbitMQRoutingKey: getEnv("RABBITMQ_ROUTING_KEY", "processing.job"),
+		RabbitMQQueue:      getEnv("RABBITMQ_QUEUE", "great-sage.jobs.v1"),
+		RabbitMQRoutingKey: getEnv("RABBITMQ_ROUTING_KEY", "processing.job_requested"),
 		WorkerAuthToken:    strings.TrimSpace(os.Getenv("PONEGLYPH_WORKER_TOKEN")),
 	}
 

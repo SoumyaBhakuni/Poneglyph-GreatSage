@@ -95,21 +95,39 @@ func (r *RabbitMQ) dialLocked() error {
 		cleanup()
 		return fmt.Errorf("declare exchange: %w", err)
 	}
+	if err := ch.ExchangeDeclare(
+		"poneglyph.dlx", "direct", true, false, false, false, nil,
+	); err != nil {
+		cleanup()
+		return fmt.Errorf("declare dead-letter exchange: %w", err)
+	}
 
 	mainQueue, err := ch.QueueDeclare(
 		r.Queue, true, false, false, false,
-		amqp.Table{"x-queue-type": "quorum"},
+		amqp.Table{
+			"x-queue-type":              "quorum",
+			"x-dead-letter-exchange":    "poneglyph.dlx",
+			"x-dead-letter-routing-key": "great-sage.jobs.dlq",
+			"x-dead-letter-strategy":    "at-least-once",
+			"x-overflow":                "reject-publish",
+		},
 	)
 	if err != nil {
 		cleanup()
 		return fmt.Errorf("declare main queue: %w", err)
 	}
 
-	if err := ch.QueueBind(
-		mainQueue.Name, r.RoutingKey, r.Exchange, false, nil,
-	); err != nil {
-		cleanup()
-		return fmt.Errorf("bind main queue: %w", err)
+	for _, key := range []string{
+		r.RoutingKey,
+		"processing.job_requested",
+		"processing.job_retry_requested",
+		"processing.job_manual_retry_requested",
+		RetryReadyRoutingKey,
+	} {
+		if err := ch.QueueBind(mainQueue.Name, key, r.Exchange, false, nil); err != nil {
+			cleanup()
+			return fmt.Errorf("bind main queue to %s: %w", key, err)
+		}
 	}
 
 	delayQueue, err := ch.QueueDeclare(
