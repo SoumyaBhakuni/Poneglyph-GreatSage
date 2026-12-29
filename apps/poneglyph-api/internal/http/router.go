@@ -10,6 +10,7 @@ import (
 	"poneglyph-api/internal/config"
 	"poneglyph-api/internal/database"
 	"poneglyph-api/internal/http/handlers"
+	"poneglyph-api/internal/http/middleware"
 	"poneglyph-api/internal/knowledge"
 	"poneglyph-api/internal/repository"
 	"poneglyph-api/internal/storage"
@@ -83,6 +84,13 @@ func NewRouter(
 		log,
 	)
 
+	processingInputHandler := handlers.NewProcessingInputHandler(
+		documentRepository,
+		objectStorage,
+		cfg,
+		log,
+	)
+
 	documents := router.Group("/documents")
 	{
 		documents.POST("", documentHandler.Upload)
@@ -106,6 +114,12 @@ func NewRouter(
 		processingJobs.POST("/:id/retry", jobHandler.Retry)
 
 		processingJobs.POST("/:id/heartbeat", jobHandler.Heartbeat)
+	}
+
+	internalV1 := router.Group("/internal/v1")
+	internalV1.Use(middleware.WorkerAuth(cfg.WorkerAuthToken))
+	{
+		internalV1.GET("/documents/:id/processing-input", processingInputHandler.GetProcessingInput)
 	}
 
 	// Knowledge management repositories, services, and routes (Phase 5).

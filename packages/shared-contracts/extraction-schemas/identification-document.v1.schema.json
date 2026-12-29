@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://poneglyph.local/contracts/extraction-schemas/identification-document.v1.schema.json",
+  "title": "IdentificationDocumentExtractionV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["idCategory", "holderName"],
+  "properties": {
+    "idCategory": {
+      "type": "string",
+      "enum": ["national_id", "tax_id", "passport", "drivers_license", "other"]
+    },
+    "holderName": { "type": "string", "minLength": 1 },
+    "documentNumber": { "type": ["string", "null"], "x-ui-widget": "pii_masked" },
+    "dateOfBirth": { "type": ["string", "null"], "format": "date", "x-ui-widget": "pii_masked" },
+    "issueDate": { "type": ["string", "null"], "format": "date" },
+    "expiryDate": { "type": ["string", "null"], "format": "date" },
+    "issuingAuthority": { "type": ["string", "null"] },
+    "address": { "type": ["string", "null"], "x-ui-widget": "pii_masked" },
+    "evidence": { "type": "array", "items": { "type": "object" } }
+  }
+}

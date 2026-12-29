@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://poneglyph.local/contracts/events/processing.job_retry_requested.v1.schema.json",
+  "title": "ProcessingJobRetryRequestedV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "jobId",
+    "documentId",
+    "dispatchVersion",
+    "attempt",
+    "requestedDocumentType"
+  ],
+  "properties": {
+    "jobId": { "type": "string", "minLength": 1 },
+    "documentId": { "type": "string", "minLength": 1 },
+    "dispatchVersion": { "type": "integer", "minimum": 2 },
+    "attempt": { "type": "integer", "minimum": 2 },
+    "requestedDocumentType": { "type": "string" },
+    "previousErrorCode": { "type": ["string", "null"] },
+    "retryReason": { "type": ["string", "null"] }
+  }
+}

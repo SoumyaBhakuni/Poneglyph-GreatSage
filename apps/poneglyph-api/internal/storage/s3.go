@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
@@ -21,8 +22,9 @@ type Config struct {
 }
 
 type S3Storage struct {
-	Client *s3.Client
-	Bucket string
+	Client        *s3.Client
+	PresignClient *s3.PresignClient
+	Bucket        string
 }
 
 func NewS3Storage(cfg Config) (*S3Storage, error) {
@@ -56,8 +58,9 @@ func NewS3Storage(cfg Config) (*S3Storage, error) {
 	)
 
 	return &S3Storage{
-		Client: client,
-		Bucket: cfg.Bucket,
+		Client:        client,
+		PresignClient: s3.NewPresignClient(client),
+		Bucket:        cfg.Bucket,
 	}, nil
 }
 
@@ -121,6 +124,34 @@ func (s *S3Storage) GetObject(
 	}
 
 	return result, nil
+}
+
+func (s *S3Storage) PresignGetObject(
+	ctx context.Context,
+	key string,
+	ttl time.Duration,
+) (string, time.Time, error) {
+	if s.PresignClient == nil {
+		s.PresignClient = s3.NewPresignClient(s.Client)
+	}
+	if ttl <= 0 {
+		ttl = 5 * time.Minute
+	}
+
+	expiresAt := time.Now().UTC().Add(ttl)
+	req, err := s.PresignClient.PresignGetObject(
+		ctx,
+		&s3.GetObjectInput{
+			Bucket: aws.String(s.Bucket),
+			Key:    aws.String(key),
+		},
+		s3.WithPresignExpires(ttl),
+	)
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("presign S3 object download: %w", err)
+	}
+
+	return req.URL, expiresAt, nil
 }
 
 func (s *S3Storage) DeleteObject(
