@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -112,10 +113,11 @@ func (t *RabbitMQTransport) ensureTopology(_ context.Context) error {
 	}
 
 	quorumArgs := amqp.Table{
-		"x-queue-type":           "quorum",
-		"x-dead-letter-strategy": "at-least-once",
-		"x-overflow":             "reject-publish",
-		"x-dead-letter-exchange": t.cfg.DLXExchange,
+		"x-queue-type":              "quorum",
+		"x-dead-letter-strategy":    "at-least-once",
+		"x-overflow":                "reject-publish",
+		"x-dead-letter-exchange":    t.cfg.DLXExchange,
+		"x-dead-letter-routing-key": "great-sage.jobs.dlq",
 	}
 
 	for _, q := range []string{
@@ -192,6 +194,7 @@ func (t *RabbitMQTransport) eventBindings() []queueBinding {
 		{t.cfg.JobsQueue, "processing.job_requested"},
 		{t.cfg.JobsQueue, "processing.job_retry_requested"},
 		{t.cfg.JobsQueue, "processing.job_manual_retry_requested"},
+		{t.cfg.JobsQueue, "processing.job.retry.ready"},
 		{"poneglyph.results.v1", t.cfg.ResultRoutingKey},
 		{"poneglyph.feedback.v1", "correction.feedback"},
 		{"poneglyph.feedback.v1", "feedback.revoked"},
@@ -284,20 +287,27 @@ func (t *RabbitMQTransport) ConsumeJobs(
 					"error", handlerErr,
 				)
 
-				if nackErr := msg.Nack(false, true); nackErr != nil {
+				// Contract/validation failures are permanent and must go to the
+				// configured DLQ. Operational failures are requeued for recovery.
+				permanent := isPermanentMessageError(handlerErr)
+				if nackErr := msg.Nack(false, !permanent); nackErr != nil {
 					return fmt.Errorf(
 						"nack delivery %d after handler error %v: %w",
-						msg.DeliveryTag,
-						handlerErr,
-						nackErr,
+						msg.DeliveryTag, handlerErr, nackErr,
 					)
 				}
-
-				t.cfg.Logger.Warn(
-					"job_delivery_requeued",
-					"message_id", msg.MessageId,
-					"delivery_tag", msg.DeliveryTag,
-				)
+				if permanent {
+					t.cfg.Logger.Warn("job_delivery_dead_lettered",
+						"message_id", msg.MessageId,
+						"delivery_tag", msg.DeliveryTag,
+						"error", handlerErr,
+					)
+				} else {
+					t.cfg.Logger.Warn("job_delivery_requeued",
+						"message_id", msg.MessageId,
+						"delivery_tag", msg.DeliveryTag,
+					)
+				}
 				continue
 			}
 
@@ -334,4 +344,25 @@ func (t *RabbitMQTransport) Close() error {
 	}
 
 	return firstErr
+}
+
+// isPermanentMessageError identifies malformed or unsupported messages that
+// cannot succeed if delivered again. Other errors remain retryable.
+func isPermanentMessageError(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := strings.ToLower(err.Error())
+	for _, marker := range []string{
+		"decode event envelope",
+		"event envelope missing",
+		"unsupported eventtype",
+		"dispatch payload missing",
+		"invalid dispatch",
+	} {
+		if strings.Contains(message, marker) {
+			return true
+		}
+	}
+	return false
 }
