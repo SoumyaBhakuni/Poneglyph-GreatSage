@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://poneglyph.local/contracts/extraction-schemas/bill.v1.schema.json",
+  "title": "BillExtractionV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["invoiceNumber", "invoiceDate", "totalAmount"],
+  "properties": {
+    "invoiceNumber": { "type": "string", "minLength": 1 },
+    "invoiceDate": { "type": "string", "format": "date" },
+    "dueDate": { "type": ["string", "null"], "format": "date" },
+    "supplier": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "taxId": { "type": ["string", "null"], "x-ui-widget": "pii_masked" },
+        "address": { "type": ["string", "null"], "x-ui-widget": "pii_masked" },
+        "entityReference": { "type": ["object", "null"], "x-ui-widget": "entity_ref" }
+      }
+    },
+    "customer": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "taxId": { "type": ["string", "null"], "x-ui-widget": "pii_masked" },
+        "address": { "type": ["string", "null"], "x-ui-widget": "pii_masked" },
+        "entityReference": { "type": ["object", "null"], "x-ui-widget": "entity_ref" }
+      }
+    },
+    "lineItems": {
+      "type": "array",
+      "x-ui-widget": "table",
+      "items": {
+        "type": "object",
+        "properties": {
+          "description": { "type": "string" },
+          "quantity": { "type": ["number", "null"] },
+          "unitPrice": { "type": ["object", "null"], "x-ui-widget": "currency" },
+          "taxRate": { "type": ["number", "null"] },
+          "lineTotal": { "type": ["object", "null"], "x-ui-widget": "currency" }
+        }
+      }
+    },
+    "subtotal": { "type": ["object", "null"], "x-ui-widget": "currency" },
+    "taxAmount": { "type": ["object", "null"], "x-ui-widget": "currency" },
+    "discountAmount": { "type": ["object", "null"], "x-ui-widget": "currency" },
+    "totalAmount": {
+      "type": "object",
+      "x-ui-widget": "currency",
+      "required": ["amount", "currency"],
+      "properties": {
+        "amount": { "type": "number" },
+        "currency": { "type": "string", "pattern": "^[A-Z]{3}$" }
+      }
+    },
+    "paymentStatus": { "type": ["string", "null"] },
+    "evidence": { "type": "array", "items": { "type": "object" } }
+  }
+}

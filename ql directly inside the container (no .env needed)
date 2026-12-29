@@ -1,0 +1,13 @@
+                  List of relations
+ Schema |         Name          | Type  |   Owner    
+--------+-----------------------+-------+------------
+ public | inbox_events          | table | great_sage
+ public | model_versions        | table | great_sage
+ public | outbox_events         | table | great_sage
+ public | processing_artifacts  | table | great_sage
+ public | processing_runs       | table | great_sage
+ public | processing_stage_runs | table | great_sage
+ public | prompt_versions       | table | great_sage
+ public | schema_migrations     | table | great_sage
+(8 rows)
+

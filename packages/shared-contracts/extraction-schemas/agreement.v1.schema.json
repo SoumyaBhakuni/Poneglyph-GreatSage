@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://poneglyph.local/contracts/extraction-schemas/agreement.v1.schema.json",
+  "title": "AgreementExtractionV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["effectiveDate"],
+  "properties": {
+    "title": { "type": ["string", "null"] },
+    "agreementType": { "type": ["string", "null"] },
+    "agreementDate": { "type": ["string", "null"], "format": "date" },
+    "effectiveDate": { "type": "string", "format": "date" },
+    "expiryDate": { "type": ["string", "null"], "format": "date" },
+    "parties": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string" },
+          "role": { "type": "string" },
+          "address": { "type": ["string", "null"], "x-ui-widget": "pii_masked" },
+          "entityReference": { "type": ["object", "null"], "x-ui-widget": "entity_ref" }
+        }
+      }
+    },
+    "signatories": { "type": "array", "items": { "type": "object" } },
+    "contractValue": {
+      "type": ["object", "null"],
+      "x-ui-widget": "currency",
+      "properties": {
+        "amount": { "type": "number" },
+        "currency": { "type": "string", "pattern": "^[A-Z]{3}$" }
+      }
+    },
+    "paymentTerms": { "type": ["string", "null"] },
+    "renewalTerms": { "type": ["string", "null"] },
+    "terminationNoticeDays": { "type": ["integer", "null"], "minimum": 0 },
+    "governingLaw": { "type": ["string", "null"] },
+    "clauses": {
+      "type": "array",
+      "x-ui-widget": "repeating_section",
+      "items": {
+        "type": "object",
+        "properties": {
+          "heading": { "type": "string" },
+          "summary": { "type": "string" },
+          "clauseType": { "type": "string" },
+          "page": { "type": "integer", "minimum": 1 }
+        }
+      }
+    },
+    "evidence": { "type": "array", "items": { "type": "object" } }
+  }
+}

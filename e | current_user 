@@ -1,0 +1,5 @@
+ current_database | current_user 
+------------------+--------------
+ great_sage       | great_sage
+(1 row)
+
