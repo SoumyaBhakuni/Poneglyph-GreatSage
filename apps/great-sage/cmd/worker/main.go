@@ -21,6 +21,7 @@ import (
 	"github.com/SoumyaBhakuni/poneglyph-great-sage/apps/great-sage/internal/llm"
 	"github.com/SoumyaBhakuni/poneglyph-great-sage/apps/great-sage/internal/poneglyph"
 	"github.com/SoumyaBhakuni/poneglyph-great-sage/apps/great-sage/internal/processing"
+	"github.com/SoumyaBhakuni/poneglyph-great-sage/apps/great-sage/internal/app"
 )
 
 func main() {
@@ -144,6 +145,25 @@ func main() {
 		logger,
 	)
 
+		leaseInterval := envDurationOrDefault(
+		"GREAT_SAGE_HEARTBEAT_INTERVAL",
+		3*time.Minute,
+	)
+
+	leaseManager := app.NewLeaseManager(
+		poneglyphClient,
+		workerID,
+		leaseInterval,
+		logger,
+	)
+
+	leasedProcessor := app.NewLeasedJobProcessor(
+		processor,
+		leaseManager,
+		poneglyphClient,
+		runStore,
+	)
+
 	relayInterval := time.Duration(envIntOrDefault("GREAT_SAGE_RELAY_INTERVAL_MS", 2000)) * time.Millisecond
 	relayBatch := envIntOrDefault("GREAT_SAGE_RELAY_BATCH_SIZE", 25)
 
@@ -163,13 +183,13 @@ func main() {
 	go func() {
 		defer workers.Done()
 		logger.Info("job_consumer_started", "consumer_tag", consumerTag, "queue", cfg.RabbitQueue)
-		errCh <- transport.ConsumeJobs(ctx, consumerTag, func(jobCtx context.Context, body []byte) error {
-			dup, procErr := processor.HandleEnvelope(jobCtx, body)
+				errCh <- transport.ConsumeJobs(ctx, consumerTag, func(jobCtx context.Context, body []byte) error {
+			dup, procErr := leasedProcessor.HandleEnvelope(jobCtx, body)
 			if procErr != nil {
 				return procErr
 			}
 			if dup {
-				logger.Info("duplicate event skipped idempotently")
+				logger.Info("duplicate result event handled idempotently")
 			}
 			return nil
 		})

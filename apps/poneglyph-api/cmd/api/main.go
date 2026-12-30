@@ -145,6 +145,26 @@ func run() error {
 		slog.String("queue", cfg.RabbitMQQueue),
 	)
 
+	// Declare extraction result queue topology before starting consumers.
+	resultsTopologyCtx, resultsTopologyCancel := context.WithTimeout(
+		startupCtx,
+		15*time.Second,
+	)
+
+	if err := rabbit.DeclareResultsTopology(resultsTopologyCtx); err != nil {
+		resultsTopologyCancel()
+
+		_ = rabbit.Close()
+		closeDatabase()
+
+		return fmt.Errorf(
+			"declare extraction result topology: %w",
+			err,
+		)
+	}
+
+	resultsTopologyCancel()
+
 	serverAddress := cfg.HTTPAddress + ":" + cfg.HTTPPort
 
 	router := poneglyphhttp.NewRouter(
@@ -223,6 +243,26 @@ func run() error {
 
 	log.Info("Retry dispatcher started")
 
+	// Extraction result persistence and consumer.
+	resultRepository := repository.NewExtractionResultEventRepository(
+		db.Database,
+	)
+
+	resultConsumer := messaging.NewResultConsumer(
+		rabbit,
+		resultRepository,
+		log,
+	)
+
+	resultConsumerDone := make(chan struct{})
+
+	go func() {
+		defer close(resultConsumerDone)
+		resultConsumer.Run(signalCtx)
+	}()
+
+	log.Info("Extraction result consumer started")
+
 	// Lease recovery.
 	leaseRecovery := recovery.NewLeaseRecoveryService(
 		processingJobRepository,
@@ -235,6 +275,8 @@ func run() error {
 		defer close(leaseRecoveryDone)
 		leaseRecovery.Run(signalCtx)
 	}()
+
+	log.Info("Lease recovery started")
 
 	// Wait for either an operating-system shutdown signal
 	// or an HTTP server failure.
@@ -250,9 +292,11 @@ func run() error {
 			log,
 		)
 
+		// Wait for all background workers before closing dependencies.
 		<-outboxPublisherDone
-		<-leaseRecoveryDone
 		<-retryDispatcherDone
+		<-leaseRecoveryDone
+		<-resultConsumerDone
 
 		infraErr := shutdown(
 			rabbit,
@@ -292,8 +336,9 @@ func run() error {
 
 	// Wait for all background workers.
 	<-outboxPublisherDone
-	<-leaseRecoveryDone
 	<-retryDispatcherDone
+	<-leaseRecoveryDone
+	<-resultConsumerDone
 
 	// Close shared infrastructure only after workers stop.
 	infraErr := shutdown(

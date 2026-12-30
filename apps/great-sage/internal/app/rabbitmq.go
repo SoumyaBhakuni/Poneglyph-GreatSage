@@ -30,36 +30,49 @@ type RabbitMQTransport struct {
 	mu   sync.Mutex
 }
 
-func DialRabbitMQ(ctx context.Context, cfg RabbitMQConfig) (*RabbitMQTransport, error) {
+func DialRabbitMQ(
+	ctx context.Context,
+	cfg RabbitMQConfig,
+) (*RabbitMQTransport, error) {
 	if cfg.EventsExchange == "" {
 		cfg.EventsExchange = "poneglyph.events"
 	}
+
 	if cfg.DLXExchange == "" {
 		cfg.DLXExchange = "poneglyph.dlx"
 	}
+
 	if cfg.RetryExchange == "" {
 		cfg.RetryExchange = "poneglyph.retry"
 	}
+
 	if cfg.JobsQueue == "" {
 		cfg.JobsQueue = "great-sage.jobs.v1"
 	}
+
 	if cfg.ResultRoutingKey == "" {
 		cfg.ResultRoutingKey = "poneglyph.results.v1"
 	}
+
 	if cfg.Prefetch <= 0 {
 		cfg.Prefetch = 4
 	}
+
 	if cfg.JobTimeout <= 0 {
 		cfg.JobTimeout = 30 * time.Minute
 	}
+
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
 
-	conn, err := amqp.DialConfig(cfg.URL, amqp.Config{
-		Heartbeat: 15 * time.Second,
-		Locale:    "en_US",
-	})
+	conn, err := amqp.DialConfig(
+		cfg.URL,
+		amqp.Config{
+			Heartbeat: 15 * time.Second,
+			Locale:    "en_US",
+		},
+	)
 	if err != nil {
 		return nil, fmt.Errorf("dial rabbitmq: %w", err)
 	}
@@ -73,6 +86,7 @@ func DialRabbitMQ(ctx context.Context, cfg RabbitMQConfig) (*RabbitMQTransport, 
 	if err := ch.Qos(cfg.Prefetch, 0, false); err != nil {
 		_ = ch.Close()
 		_ = conn.Close()
+
 		return nil, fmt.Errorf("set rabbitmq qos: %w", err)
 	}
 
@@ -90,80 +104,129 @@ func DialRabbitMQ(ctx context.Context, cfg RabbitMQConfig) (*RabbitMQTransport, 
 	return t, nil
 }
 
-func (t *RabbitMQTransport) ensureTopology(_ context.Context) error {
-	for _, ex := range []struct {
+func (t *RabbitMQTransport) ensureTopology(
+	_ context.Context,
+) error {
+	// Declare exchanges.
+	for _, exchange := range []struct {
 		name string
 		kind string
 	}{
-		{t.cfg.EventsExchange, "topic"},
-		{t.cfg.DLXExchange, "direct"},
-		{t.cfg.RetryExchange, "direct"},
+		{
+			name: t.cfg.EventsExchange,
+			kind: "topic",
+		},
+		{
+			name: t.cfg.DLXExchange,
+			kind: "direct",
+		},
+		{
+			name: t.cfg.RetryExchange,
+			kind: "direct",
+		},
 	} {
 		if err := t.ch.ExchangeDeclare(
-			ex.name,
-			ex.kind,
+			exchange.name,
+			exchange.kind,
 			true,
 			false,
 			false,
 			false,
 			nil,
 		); err != nil {
-			return fmt.Errorf("declare exchange %s: %w", ex.name, err)
+			return fmt.Errorf(
+				"declare exchange %s: %w",
+				exchange.name,
+				err,
+			)
 		}
 	}
 
-	quorumArgs := amqp.Table{
-		"x-queue-type":              "quorum",
-		"x-dead-letter-strategy":    "at-least-once",
-		"x-overflow":                "reject-publish",
-		"x-dead-letter-exchange":    t.cfg.DLXExchange,
-		"x-dead-letter-routing-key": "great-sage.jobs.dlq",
+	// Each queue must have its own dead-letter routing key.
+	// Queue arguments must remain consistent with the declarations
+	// made by the other service using the same queue.
+	queueDefinitions := []struct {
+		name string
+		dlq  string
+	}{
+		{
+			name: t.cfg.JobsQueue,
+			dlq:  "great-sage.jobs.dlq",
+		},
+		{
+			name: "poneglyph.results.v1",
+			dlq:  "poneglyph.results.dlq",
+		},
+		{
+			name: "poneglyph.feedback.v1",
+			dlq:  "poneglyph.feedback.dlq",
+		},
 	}
 
-	for _, q := range []string{
-		t.cfg.JobsQueue,
-		"poneglyph.results.v1",
-		"poneglyph.feedback.v1",
-	} {
+	for _, definition := range queueDefinitions {
+		queueArgs := amqp.Table{
+			"x-queue-type":              "quorum",
+			"x-dead-letter-strategy":    "at-least-once",
+			"x-overflow":                "reject-publish",
+			"x-dead-letter-exchange":    t.cfg.DLXExchange,
+			"x-dead-letter-routing-key": definition.dlq,
+		}
+
 		if _, err := t.ch.QueueDeclare(
-			q,
+			definition.name,
 			true,
 			false,
 			false,
 			false,
-			quorumArgs,
+			queueArgs,
 		); err != nil {
-			return fmt.Errorf("declare quorum queue %s: %w", q, err)
+			return fmt.Errorf(
+				"declare quorum queue %s: %w",
+				definition.name,
+				err,
+			)
 		}
 	}
 
-	for _, dlq := range []string{
+	// Declare and bind each dedicated DLQ.
+	for _, dlqName := range []string{
 		"great-sage.jobs.dlq",
 		"poneglyph.results.dlq",
 		"poneglyph.feedback.dlq",
 	} {
 		if _, err := t.ch.QueueDeclare(
-			dlq,
+			dlqName,
 			true,
 			false,
 			false,
 			false,
-			amqp.Table{"x-queue-type": "quorum"},
+			amqp.Table{
+				"x-queue-type": "quorum",
+			},
 		); err != nil {
-			return fmt.Errorf("declare dlq %s: %w", dlq, err)
+			return fmt.Errorf(
+				"declare DLQ %s: %w",
+				dlqName,
+				err,
+			)
 		}
 
 		if err := t.ch.QueueBind(
-			dlq,
-			dlq,
+			dlqName,
+			dlqName,
 			t.cfg.DLXExchange,
 			false,
 			nil,
 		); err != nil {
-			return fmt.Errorf("bind dlq %s: %w", dlq, err)
+			return fmt.Errorf(
+				"bind DLQ %s: %w",
+				dlqName,
+				err,
+			)
 		}
 	}
 
+	// Bind the main queues to their event routing keys.
 	for _, binding := range t.eventBindings() {
 		if err := t.ch.QueueBind(
 			binding.queue,
@@ -191,13 +254,34 @@ type queueBinding struct {
 
 func (t *RabbitMQTransport) eventBindings() []queueBinding {
 	return []queueBinding{
-		{t.cfg.JobsQueue, "processing.job_requested"},
-		{t.cfg.JobsQueue, "processing.job_retry_requested"},
-		{t.cfg.JobsQueue, "processing.job_manual_retry_requested"},
-		{t.cfg.JobsQueue, "processing.job.retry.ready"},
-		{"poneglyph.results.v1", t.cfg.ResultRoutingKey},
-		{"poneglyph.feedback.v1", "correction.feedback"},
-		{"poneglyph.feedback.v1", "feedback.revoked"},
+		{
+			queue: t.cfg.JobsQueue,
+			key:   "processing.job_requested",
+		},
+		{
+			queue: t.cfg.JobsQueue,
+			key:   "processing.job_retry_requested",
+		},
+		{
+			queue: t.cfg.JobsQueue,
+			key:   "processing.job_manual_retry_requested",
+		},
+		{
+			queue: t.cfg.JobsQueue,
+			key:   "processing.job.retry.ready",
+		},
+		{
+			queue: "poneglyph.results.v1",
+			key:   t.cfg.ResultRoutingKey,
+		},
+		{
+			queue: "poneglyph.feedback.v1",
+			key:   "correction.feedback",
+		},
+		{
+			queue: "poneglyph.feedback.v1",
+			key:   "feedback.revoked",
+		},
 	}
 }
 
@@ -210,7 +294,10 @@ func (t *RabbitMQTransport) Publish(
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	pubCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	pubCtx, cancel := context.WithTimeout(
+		ctx,
+		5*time.Second,
+	)
 	defer cancel()
 
 	return t.ch.PublishWithContext(
@@ -244,7 +331,11 @@ func (t *RabbitMQTransport) ConsumeJobs(
 		nil,
 	)
 	if err != nil {
-		return fmt.Errorf("consume %s: %w", t.cfg.JobsQueue, err)
+		return fmt.Errorf(
+			"consume %s: %w",
+			t.cfg.JobsQueue,
+			err,
+		)
 	}
 
 	t.cfg.Logger.Info(
@@ -261,10 +352,16 @@ func (t *RabbitMQTransport) ConsumeJobs(
 
 		case msg, ok := <-deliveries:
 			if !ok {
-				return fmt.Errorf("rabbitmq deliveries channel closed")
+				return fmt.Errorf(
+					"rabbitmq deliveries channel closed",
+				)
 			}
 
-			jobCtx, cancel := context.WithTimeout(ctx, t.cfg.JobTimeout)
+			jobCtx, cancel := context.WithTimeout(
+				ctx,
+				t.cfg.JobTimeout,
+			)
+
 			started := time.Now()
 
 			t.cfg.Logger.Info(
@@ -287,32 +384,46 @@ func (t *RabbitMQTransport) ConsumeJobs(
 					"error", handlerErr,
 				)
 
-				// Contract/validation failures are permanent and must go to the
-				// configured DLQ. Operational failures are requeued for recovery.
+				// Permanent contract and validation errors go to the DLQ.
+				// Operational errors are requeued for recovery.
 				permanent := isPermanentMessageError(handlerErr)
-				if nackErr := msg.Nack(false, !permanent); nackErr != nil {
+
+				if nackErr := msg.Nack(
+					false,
+					!permanent,
+				); nackErr != nil {
 					return fmt.Errorf(
 						"nack delivery %d after handler error %v: %w",
-						msg.DeliveryTag, handlerErr, nackErr,
+						msg.DeliveryTag,
+						handlerErr,
+						nackErr,
 					)
 				}
+
 				if permanent {
-					t.cfg.Logger.Warn("job_delivery_dead_lettered",
+					t.cfg.Logger.Warn(
+						"job_delivery_dead_lettered",
 						"message_id", msg.MessageId,
 						"delivery_tag", msg.DeliveryTag,
 						"error", handlerErr,
 					)
 				} else {
-					t.cfg.Logger.Warn("job_delivery_requeued",
+					t.cfg.Logger.Warn(
+						"job_delivery_requeued",
 						"message_id", msg.MessageId,
 						"delivery_tag", msg.DeliveryTag,
 					)
 				}
+
 				continue
 			}
 
 			if ackErr := msg.Ack(false); ackErr != nil {
-				return fmt.Errorf("ack delivery %d: %w", msg.DeliveryTag, ackErr)
+				return fmt.Errorf(
+					"ack delivery %d: %w",
+					msg.DeliveryTag,
+					ackErr,
+				)
 			}
 
 			t.cfg.Logger.Info(
@@ -352,7 +463,9 @@ func isPermanentMessageError(err error) bool {
 	if err == nil {
 		return false
 	}
+
 	message := strings.ToLower(err.Error())
+
 	for _, marker := range []string{
 		"decode event envelope",
 		"event envelope missing",
@@ -364,5 +477,6 @@ func isPermanentMessageError(err error) bool {
 			return true
 		}
 	}
+
 	return false
 }

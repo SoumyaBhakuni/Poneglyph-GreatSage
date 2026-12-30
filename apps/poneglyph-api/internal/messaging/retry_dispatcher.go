@@ -348,8 +348,6 @@ func (d *RetryDispatcher) retryLater(
 	retryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	// Publish a delayed copy before acknowledging the original.
-	// RabbitMQ routes it back to RetryReadyQueue after the TTL.
 	err := d.rabbit.PublishConfirmed(
 		retryCtx,
 		delivery.Type,
@@ -361,14 +359,17 @@ func (d *RetryDispatcher) retryLater(
 
 	if err != nil {
 		d.log.Error(
-			"Failed to schedule delayed retry; requeuing original",
+			"Failed to schedule delayed retry; dead-lettering original",
 			slog.String("messageId", delivery.MessageId),
 			slog.String("error", err.Error()),
 		)
 
-		if nackErr := delivery.Nack(false, true); nackErr != nil {
+		// Do not immediately requeue: that can create a hot loop.
+		// The original message is retained in the configured DLQ.
+		if nackErr := delivery.Nack(false, false); nackErr != nil {
 			d.log.Error(
-				"Failed to requeue original retry event",
+				"Failed to dead-letter retry event",
+				slog.String("messageId", delivery.MessageId),
 				slog.String("error", nackErr.Error()),
 			)
 		}
