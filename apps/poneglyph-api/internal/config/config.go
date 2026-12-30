@@ -32,29 +32,33 @@ type Config struct {
 
 	ShutdownTimeout time.Duration
 
-	RabbitMQURL       string
-RabbitMQExchange  string
-RabbitMQQueue     string
-RabbitMQRoutingKey string
+	RabbitMQURL        string
+	RabbitMQExchange   string
+	RabbitMQQueue      string
+	RabbitMQRoutingKey string
+
+	WorkerAuthToken       string
+	ProcessingInputURLTTL time.Duration
 }
 
 func Load() (*Config, error) {
 	cfg := &Config{
-		AppName:         getEnv("APP_NAME", "poneglyph-api"),
-		Environment:     getEnv("APP_ENV", "development"),
-		HTTPAddress:     getEnv("HTTP_ADDRESS", "127.0.0.1"),
-		HTTPPort:        getEnv("HTTP_PORT", "8080"),
-		MongoDatabase:   getEnv("MONGO_DATABASE", "poneglyph"),
-		S3Endpoint:      getEnv("S3_ENDPOINT", "http://127.0.0.1:8333"),
-		S3Region:        getEnv("S3_REGION", "us-east-1"),
-		S3Bucket:        getEnv("S3_BUCKET", "poneglyph-documents"),
-		S3AccessKeyID:   getEnv("S3_ACCESS_KEY_ID", ""),
-		S3UsePathStyle:  getEnvBool("S3_USE_PATH_STYLE", true),
-		ShutdownTimeout: 15 * time.Second,
+		AppName:            getEnv("APP_NAME", "poneglyph-api"),
+		Environment:        getEnv("APP_ENV", "development"),
+		HTTPAddress:        getEnv("HTTP_ADDRESS", "127.0.0.1"),
+		HTTPPort:           getEnv("HTTP_PORT", "8080"),
+		MongoDatabase:      getEnv("MONGO_DATABASE", "poneglyph"),
+		S3Endpoint:         getEnv("S3_ENDPOINT", "http://127.0.0.1:8333"),
+		S3Region:           getEnv("S3_REGION", "us-east-1"),
+		S3Bucket:           getEnv("S3_BUCKET", "poneglyph-documents"),
+		S3AccessKeyID:      getEnv("S3_ACCESS_KEY_ID", ""),
+		S3UsePathStyle:     getEnvBool("S3_USE_PATH_STYLE", true),
+		ShutdownTimeout:    15 * time.Second,
 		RabbitMQURL:        getEnv("RABBITMQ_URL", "amqp://guest:guest@127.0.0.1:5672/"),
-RabbitMQExchange:   getEnv("RABBITMQ_EXCHANGE", "poneglyph.events"),
-RabbitMQQueue:      getEnv("RABBITMQ_QUEUE", "great-sage.processing"),
-RabbitMQRoutingKey: getEnv("RABBITMQ_ROUTING_KEY", "processing.job"),
+		RabbitMQExchange:   getEnv("RABBITMQ_EXCHANGE", "poneglyph.events"),
+		RabbitMQQueue:      getEnv("RABBITMQ_QUEUE", "great-sage.jobs.v1"),
+		RabbitMQRoutingKey: getEnv("RABBITMQ_ROUTING_KEY", "processing.job_requested"),
+		WorkerAuthToken:    strings.TrimSpace(os.Getenv("PONEGLYPH_WORKER_TOKEN")),
 	}
 
 	var err error
@@ -137,6 +141,14 @@ RabbitMQRoutingKey: getEnv("RABBITMQ_ROUTING_KEY", "processing.job"),
 
 	cfg.ShutdownTimeout = time.Duration(shutdownSeconds) * time.Second
 
+	ttlSeconds, err := getEnvInt("PROCESSING_INPUT_URL_TTL_SECONDS", 300)
+	if err != nil || ttlSeconds < 30 || ttlSeconds > 3600 {
+		return nil, fmt.Errorf(
+			"PROCESSING_INPUT_URL_TTL_SECONDS must be between 30 and 3600",
+		)
+	}
+	cfg.ProcessingInputURLTTL = time.Duration(ttlSeconds) * time.Second
+
 	if strings.TrimSpace(cfg.HTTPPort) == "" {
 		return nil, fmt.Errorf("HTTP_PORT cannot be empty")
 	}
@@ -146,11 +158,11 @@ RabbitMQRoutingKey: getEnv("RABBITMQ_ROUTING_KEY", "processing.job"),
 	}
 
 	if cfg.RabbitMQURL == "" ||
-	cfg.RabbitMQExchange == "" ||
-	cfg.RabbitMQQueue == "" ||
-	cfg.RabbitMQRoutingKey == "" {
-	return nil, fmt.Errorf("RabbitMQ configuration is incomplete")
-}
+		cfg.RabbitMQExchange == "" ||
+		cfg.RabbitMQQueue == "" ||
+		cfg.RabbitMQRoutingKey == "" {
+		return nil, fmt.Errorf("RabbitMQ configuration is incomplete")
+	}
 
 	return cfg, nil
 }

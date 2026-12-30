@@ -28,3 +28,4 @@ backups/
 tmp/
 temp/
 infrastructure/mongodb/mongodb-keyfile
+apps/great-sage/worker

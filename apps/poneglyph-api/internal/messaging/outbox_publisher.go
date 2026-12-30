@@ -80,7 +80,12 @@ func (p *OutboxPublisher) routingForEvent(
 	now time.Time,
 ) (string, string, error) {
 	if event.EventType != "processing.job_retry_requested" {
-		return p.rabbit.RoutingKey, "", nil
+		switch event.EventType {
+		case "processing.job_requested", "processing.job_manual_retry_requested":
+			return event.EventType, "", nil
+		default:
+			return "", "", fmt.Errorf("unsupported outbox event type %q", event.EventType)
+		}
 	}
 
 	if event.ScheduledAt == nil {
@@ -155,14 +160,19 @@ func (p *OutboxPublisher) PublishOne(ctx context.Context) error {
 		return fmt.Errorf("claim outbox event: %w", err)
 	}
 
-	body := map[string]any{
-		"eventId":    event.ID.Hex(),
-		"eventType":  event.EventType,
-		"occurredAt": now,
-	}
-
+	correlationID := event.ID.Hex()
+	payload := make(map[string]any, len(event.Payload))
 	for key, value := range event.Payload {
-		body[key] = value
+		payload[key] = value
+	}
+	body := map[string]any{
+		"eventId":       event.ID.Hex(),
+		"eventType":     event.EventType,
+		"schemaVersion": "1.0",
+		"source":        "poneglyph-api",
+		"occurredAt":    now,
+		"correlationId": correlationID,
+		"payload":       payload,
 	}
 
 	message, err := json.Marshal(body)

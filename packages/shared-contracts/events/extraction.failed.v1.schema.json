@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://poneglyph.local/contracts/events/extraction.failed.v1.schema.json",
+  "title": "ExtractionFailedV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "jobId",
+    "documentId",
+    "dispatchVersion",
+    "attempt",
+    "workerId",
+    "processingRunId",
+    "errorCode",
+    "errorMessage",
+    "failedStage",
+    "retryable"
+  ],
+  "properties": {
+    "jobId": { "type": "string", "minLength": 1 },
+    "documentId": { "type": "string", "minLength": 1 },
+    "dispatchVersion": { "type": "integer", "minimum": 1 },
+    "attempt": { "type": "integer", "minimum": 1 },
+    "workerId": { "type": "string", "minLength": 1 },
+    "processingRunId": { "type": "string", "minLength": 1 },
+    "errorCode": { "type": "string", "minLength": 1 },
+    "errorMessage": { "type": "string", "minLength": 1 },
+    "failedStage": { "type": "string", "minLength": 1 },
+    "retryable": { "type": "boolean" },
+    "metadata": { "type": "object" }
+  }
+}

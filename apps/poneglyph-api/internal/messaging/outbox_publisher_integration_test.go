@@ -125,7 +125,7 @@ func (e *outboxTestEnvironment) publisher(
 		db:  e.db,
 		log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		rabbit: &RabbitMQ{
-			RoutingKey: "processing.job",
+			RoutingKey: "processing.job_requested",
 		},
 		publishConfirmed: publish,
 	}
@@ -150,7 +150,7 @@ func TestOutboxPublishOneMarksEventPublished(t *testing.T) {
 		if eventType != "processing.job_requested" {
 			t.Errorf("event type = %q", eventType)
 		}
-		if routingKey != "processing.job" {
+		if routingKey != "processing.job_requested" {
 			t.Errorf("routing key = %q", routingKey)
 		}
 		if messageID != id.Hex() {
@@ -163,8 +163,17 @@ func TestOutboxPublishOneMarksEventPublished(t *testing.T) {
 		var envelope map[string]any
 		if err := json.Unmarshal(body, &envelope); err != nil {
 			t.Errorf("decode published envelope: %v", err)
-		} else if envelope["eventId"] != id.Hex() {
-			t.Errorf("envelope eventId = %v, want %s", envelope["eventId"], id.Hex())
+		} else {
+			if envelope["eventId"] != id.Hex() {
+				t.Errorf("envelope eventId = %v, want %s", envelope["eventId"], id.Hex())
+			}
+			if envelope["schemaVersion"] != "1.0" || envelope["source"] != "poneglyph-api" {
+				t.Errorf("missing shared envelope metadata: %#v", envelope)
+			}
+			payload, ok := envelope["payload"].(map[string]any)
+			if !ok || payload["jobId"] == nil {
+				t.Errorf("expected nested payload.jobId, got %#v", envelope["payload"])
+			}
 		}
 
 		return nil
