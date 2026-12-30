@@ -86,6 +86,7 @@ func NewRouter(
 
 	processingInputHandler := handlers.NewProcessingInputHandler(
 		documentRepository,
+		jobRepository,
 		objectStorage,
 		cfg,
 		log,
@@ -101,38 +102,82 @@ func NewRouter(
 		documents.POST("/:id/restore", lifecycleHandler.Restore)
 	}
 
+	// Public job routes expose job metadata and user-controlled operations.
+	// Worker lease lifecycle operations are deliberately not registered here.
 	processingJobs := router.Group("/processing-jobs")
 	{
 		processingJobs.GET("", jobHandler.List)
 		processingJobs.GET("/:id", jobHandler.Get)
-
-		processingJobs.POST("/:id/start", jobHandler.Start)
-		processingJobs.POST("/:id/complete", jobHandler.Complete)
-		processingJobs.POST("/:id/fail", jobHandler.Fail)
-
 		processingJobs.POST("/:id/cancel", jobHandler.Cancel)
 		processingJobs.POST("/:id/retry", jobHandler.Retry)
-
-		processingJobs.POST("/:id/heartbeat", jobHandler.Heartbeat)
 	}
 
+	// All worker operations require the shared worker authentication token.
+	// Lease operations additionally require the lease token in their bodies.
 	internalV1 := router.Group("/internal/v1")
 	internalV1.Use(middleware.WorkerAuth(cfg.WorkerAuthToken))
 	{
-		internalV1.GET("/documents/:id/processing-input", processingInputHandler.GetProcessingInput)
+		internalV1.GET(
+			"/documents/:id/processing-input",
+			processingInputHandler.GetProcessingInput,
+		)
+
+		internalV1.POST(
+			"/processing-jobs/:id/start",
+			jobHandler.Start,
+		)
+		internalV1.POST(
+			"/processing-jobs/:id/heartbeat",
+			jobHandler.Heartbeat,
+		)
+		internalV1.POST(
+			"/processing-jobs/:id/complete",
+			jobHandler.Complete,
+		)
+		internalV1.POST(
+			"/processing-jobs/:id/fail",
+			jobHandler.Fail,
+		)
 	}
 
 	// Knowledge management repositories, services, and routes (Phase 5).
 	historyRepo := repository.NewKnowledgeHistoryRepository(db.Database)
-	entityRepo := repository.NewEntityRepository(db.Database, db.Client, historyRepo)
-	relRepo := repository.NewRelationshipRepository(db.Database, db.Client, historyRepo)
+	entityRepo := repository.NewEntityRepository(
+		db.Database,
+		db.Client,
+		historyRepo,
+	)
+	relRepo := repository.NewRelationshipRepository(
+		db.Database,
+		db.Client,
+		historyRepo,
+	)
 	resRepo := repository.NewEntityResolutionRepository(db.Database)
-	mergeRepo := repository.NewEntityMergeRepository(db.Database, db.Client, historyRepo)
+	mergeRepo := repository.NewEntityMergeRepository(
+		db.Database,
+		db.Client,
+		historyRepo,
+	)
 
-	entityService := knowledge.NewEntityService(entityRepo, historyRepo, documentRepository)
-	relationshipService := knowledge.NewRelationshipService(relRepo, entityRepo, documentRepository)
-	resolutionService := knowledge.NewResolutionService(entityRepo, resRepo)
-	mergeService := knowledge.NewMergeService(entityRepo, resRepo, mergeRepo)
+	entityService := knowledge.NewEntityService(
+		entityRepo,
+		historyRepo,
+		documentRepository,
+	)
+	relationshipService := knowledge.NewRelationshipService(
+		relRepo,
+		entityRepo,
+		documentRepository,
+	)
+	resolutionService := knowledge.NewResolutionService(
+		entityRepo,
+		resRepo,
+	)
+	mergeService := knowledge.NewMergeService(
+		entityRepo,
+		resRepo,
+		mergeRepo,
+	)
 
 	knowledgeHandler := handlers.NewKnowledgeHandler(
 		entityService,

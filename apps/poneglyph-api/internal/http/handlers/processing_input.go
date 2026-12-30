@@ -3,6 +3,7 @@ package handlers
 import (
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,11 +24,13 @@ type ProcessingInputResponse struct {
 	PageCount        *int      `json:"pageCount,omitempty"`
 	DownloadURL      string    `json:"downloadUrl"`
 	ExpiresAt        time.Time `json:"expiresAt"`
-	CurrentJobID     string    `json:"currentJobId,omitempty"`
+	CurrentJobID     string    `json:"currentJobId"`
+	DispatchVersion  int64     `json:"dispatchVersion"`
 }
 
 type ProcessingInputHandler struct {
 	documents *repository.DocumentRepository
+	jobs      *repository.ProcessingJobRepository
 	storage   *storage.S3Storage
 	cfg       *config.Config
 	log       *slog.Logger
@@ -35,12 +38,14 @@ type ProcessingInputHandler struct {
 
 func NewProcessingInputHandler(
 	documents *repository.DocumentRepository,
+	jobRepository *repository.ProcessingJobRepository,
 	objectStorage *storage.S3Storage,
 	cfg *config.Config,
 	log *slog.Logger,
 ) *ProcessingInputHandler {
 	return &ProcessingInputHandler{
 		documents: documents,
+		jobs:      jobRepository,
 		storage:   objectStorage,
 		cfg:       cfg,
 		log:       log,
@@ -48,48 +53,97 @@ func NewProcessingInputHandler(
 }
 
 func (h *ProcessingInputHandler) GetProcessingInput(c *gin.Context) {
-	rawID := strings.TrimSpace(c.Param("id"))
-	if rawID == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "document id is required"})
+	rawDocumentID := strings.TrimSpace(c.Param("id"))
+	if rawDocumentID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": "document id is required",
+		})
 		return
 	}
 
-	oid, err := bson.ObjectIDFromHex(rawID)
+	documentID, err := bson.ObjectIDFromHex(rawDocumentID)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid document id"})
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": "invalid document id",
+		})
 		return
 	}
 
-	doc, err := h.documents.FindByIDIncludingQuarantined(c.Request.Context(), oid)
-	if err != nil {
-		h.log.Error("failed to load document for processing input", "documentId", rawID, "error", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to load document"})
+	rawJobID := strings.TrimSpace(c.Query("jobId"))
+	if rawJobID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": "jobId is required",
+		})
 		return
 	}
-	if doc == nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "document not found"})
+
+	jobID, err := bson.ObjectIDFromHex(rawJobID)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": "invalid jobId",
+		})
+		return
+	}
+
+	rawDispatchVersion := strings.TrimSpace(c.Query("dispatchVersion"))
+	if rawDispatchVersion == "" {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": "dispatchVersion is required",
+		})
+		return
+	}
+
+	dispatchVersion, err := strconv.ParseInt(rawDispatchVersion, 10, 64)
+	if err != nil || dispatchVersion <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{
+			"error": "dispatchVersion must be a positive integer",
+		})
+		return
+	}
+
+	worker := strings.TrimSpace(c.GetHeader("X-Worker-ID"))
+	leaseToken := strings.TrimSpace(c.GetHeader("X-Job-Lease-Token"))
+	if worker == "" || leaseToken == "" {
+		c.JSON(http.StatusUnauthorized, gin.H{
+			"error": "worker identity and job lease token are required",
+		})
+		return
+	}
+
+	job, doc, err := h.jobs.ValidateProcessingInput(
+		c.Request.Context(),
+		documentID,
+		jobID,
+		dispatchVersion,
+		worker,
+		leaseToken,
+	)
+	if err != nil {
+		h.log.Warn(
+			"processing input validation rejected",
+			"documentId", rawDocumentID,
+			"jobId", rawJobID,
+			"dispatchVersion", dispatchVersion,
+			"worker", worker,
+			"error", err,
+		)
+		c.JSON(http.StatusConflict, gin.H{
+			"error": "processing input is no longer available for this job dispatch",
+		})
 		return
 	}
 
 	if strings.EqualFold(strings.TrimSpace(doc.DeletionStatus), "quarantined") {
-		c.JSON(http.StatusConflict, gin.H{"error": "document is quarantined"})
+		c.JSON(http.StatusConflict, gin.H{
+			"error": "document is quarantined",
+		})
 		return
 	}
 
-	if requestedJobID := strings.TrimSpace(c.Query("jobId")); requestedJobID != "" {
-		reqJobOID, parseErr := bson.ObjectIDFromHex(requestedJobID)
-		if parseErr != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid jobId"})
-			return
-		}
-		if doc.CurrentJobID != nil && !doc.CurrentJobID.IsZero() && *doc.CurrentJobID != reqJobOID {
-			c.JSON(http.StatusConflict, gin.H{"error": "requested job is no longer current for document"})
-			return
-		}
-	}
-
 	if strings.TrimSpace(doc.OriginalFile.StorageKey) == "" {
-		c.JSON(http.StatusConflict, gin.H{"error": "document has no storage key"})
+		c.JSON(http.StatusConflict, gin.H{
+			"error": "document has no storage key",
+		})
 		return
 	}
 
@@ -104,14 +158,16 @@ func (h *ProcessingInputHandler) GetProcessingInput(c *gin.Context) {
 		ttl,
 	)
 	if err != nil {
-		h.log.Error("failed to presign document download url", "documentId", rawID, "error", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to prepare document download url"})
+		h.log.Error(
+			"failed to presign document download url",
+			"documentId", rawDocumentID,
+			"jobId", rawJobID,
+			"error", err,
+		)
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error": "failed to prepare document download url",
+		})
 		return
-	}
-
-	var currentJobID string
-	if doc.CurrentJobID != nil && !doc.CurrentJobID.IsZero() {
-		currentJobID = doc.CurrentJobID.Hex()
 	}
 
 	c.JSON(http.StatusOK, ProcessingInputResponse{
@@ -123,6 +179,7 @@ func (h *ProcessingInputHandler) GetProcessingInput(c *gin.Context) {
 		PageCount:        doc.OriginalFile.PageCount,
 		DownloadURL:      downloadURL,
 		ExpiresAt:        expiresAt,
-		CurrentJobID:     currentJobID,
+		CurrentJobID:     job.ID.Hex(),
+		DispatchVersion:  job.DispatchVersion,
 	})
 }
