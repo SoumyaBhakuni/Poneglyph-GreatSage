@@ -14,8 +14,8 @@ import (
 )
 
 type ExtractionResultEventRepository struct {
-	events    *mongo.Collection
-	jobCol    *mongo.Collection
+	events      *mongo.Collection
+	jobCol      *mongo.Collection
 	documentCol *mongo.Collection
 }
 
@@ -112,14 +112,14 @@ func (r *ExtractionResultEventRepository) Persist(
 	}
 
 	record := bson.M{
-		"eventId":       input.EventID,
-		"eventType":     input.EventType,
-		"schemaVersion": input.SchemaVersion,
-		"source":        input.Source,
-		"correlationId": input.CorrelationID,
-		"occurredAt":    input.OccurredAt,
-		"jobId":         jobID,
-		"documentId":    documentID,
+		"eventId":         input.EventID,
+		"eventType":       input.EventType,
+		"schemaVersion":   input.SchemaVersion,
+		"source":          input.Source,
+		"correlationId":   input.CorrelationID,
+		"occurredAt":      input.OccurredAt,
+		"jobId":           jobID,
+		"documentId":      documentID,
 		"dispatchVersion": dispatchVersion,
 		"attempt":         attempt,
 		"workerId":        workerID,

@@ -63,6 +63,10 @@ func Connect(
 	if err := r.ensureConnected(ctx); err != nil {
 		return nil, fmt.Errorf("connect to RabbitMQ: %w", err)
 	}
+	if err := r.DeclareResultsTopology(ctx); err != nil {
+		_ = r.Close()
+		return nil, fmt.Errorf("declare result topology: %w", err)
+	}
 
 	return r, nil
 }
@@ -89,15 +93,11 @@ func (r *RabbitMQ) dialLocked() error {
 		_ = conn.Close()
 	}
 
-	if err := ch.ExchangeDeclare(
-		r.Exchange, "topic", true, false, false, false, nil,
-	); err != nil {
+	if err := ch.ExchangeDeclare(r.Exchange, "topic", true, false, false, false, nil); err != nil {
 		cleanup()
 		return fmt.Errorf("declare exchange: %w", err)
 	}
-	if err := ch.ExchangeDeclare(
-		"poneglyph.dlx", "direct", true, false, false, false, nil,
-	); err != nil {
+	if err := ch.ExchangeDeclare("poneglyph.dlx", "direct", true, false, false, false, nil); err != nil {
 		cleanup()
 		return fmt.Errorf("declare dead-letter exchange: %w", err)
 	}
@@ -156,28 +156,14 @@ func (r *RabbitMQ) dialLocked() error {
 		return fmt.Errorf("declare retry ready queue: %w", err)
 	}
 
-	if err := ch.QueueBind(
-		delayQueue.Name,
-		r.RetryDelayRoutingKey,
-		r.Exchange,
-		false,
-		nil,
-	); err != nil {
+	if err := ch.QueueBind(delayQueue.Name, r.RetryDelayRoutingKey, r.Exchange, false, nil); err != nil {
 		cleanup()
 		return fmt.Errorf("bind retry delay queue: %w", err)
 	}
-
-	if err := ch.QueueBind(
-		readyQueue.Name,
-		r.RetryReadyRoutingKey,
-		r.Exchange,
-		false,
-		nil,
-	); err != nil {
+	if err := ch.QueueBind(readyQueue.Name, r.RetryReadyRoutingKey, r.Exchange, false, nil); err != nil {
 		cleanup()
 		return fmt.Errorf("bind retry ready queue: %w", err)
 	}
-
 	if err := ch.Confirm(false); err != nil {
 		cleanup()
 		return fmt.Errorf("enable publisher confirms: %w", err)
@@ -192,20 +178,15 @@ func (r *RabbitMQ) dialLocked() error {
 	r.Connection = conn
 	r.Channel = ch
 	r.ConsumerChannel = consumer
-	r.Returns = ch.NotifyReturn(make(chan amqp.Return, 10))
-
+	r.Returns = ch.NotifyReturn(make(chan amqp.Return, 16))
 	return nil
 }
 
-// ensureConnected coordinates recovery for both publisher and consumer
-// channels. It never republishes a message; callers decide how to retry
-// operations whose outcome may be ambiguous.
 func (r *RabbitMQ) ensureConnected(ctx context.Context) error {
 	delay := initialReconnectDelay
 
 	for {
 		r.mu.Lock()
-
 		if r.closed {
 			r.mu.Unlock()
 			return fmt.Errorf("RabbitMQ client is closed")
@@ -216,7 +197,6 @@ func (r *RabbitMQ) ensureConnected(ctx context.Context) error {
 				if err := r.openPublisherChannelLocked(); err != nil {
 					r.closeConnectionLocked()
 					r.mu.Unlock()
-
 					if err := waitReconnect(ctx, delay); err != nil {
 						return err
 					}
@@ -250,11 +230,9 @@ func (r *RabbitMQ) ensureConnected(ctx context.Context) error {
 		if err == nil {
 			return nil
 		}
-
 		if waitErr := waitReconnect(ctx, delay); waitErr != nil {
 			return fmt.Errorf("RabbitMQ reconnect cancelled after error %v: %w", err, waitErr)
 		}
-
 		delay = nextReconnectDelay(delay)
 	}
 }
@@ -268,7 +246,6 @@ func (r *RabbitMQ) openPublisherChannelLocked() error {
 	if err != nil {
 		return fmt.Errorf("open replacement publisher channel: %w", err)
 	}
-
 	if err := ch.Confirm(false); err != nil {
 		_ = ch.Close()
 		return fmt.Errorf("enable publisher confirms: %w", err)
@@ -276,12 +253,11 @@ func (r *RabbitMQ) openPublisherChannelLocked() error {
 
 	old := r.Channel
 	r.Channel = ch
-	r.Returns = ch.NotifyReturn(make(chan amqp.Return, 10))
+	r.Returns = ch.NotifyReturn(make(chan amqp.Return, 16))
 
 	if old != nil && !old.IsClosed() {
 		_ = old.Close()
 	}
-
 	return nil
 }
 
@@ -295,7 +271,6 @@ func (r *RabbitMQ) closeConnectionLocked() {
 	if r.Connection != nil {
 		_ = r.Connection.Close()
 	}
-
 	r.ConsumerChannel = nil
 	r.Channel = nil
 	r.Connection = nil
@@ -322,8 +297,6 @@ func nextReconnectDelay(current time.Duration) time.Duration {
 	return next
 }
 
-// ConsumerChannelFor returns a usable consumer channel, reconnecting and
-// recreating channels when necessary.
 func (r *RabbitMQ) ConsumerChannelFor(ctx context.Context) (*amqp.Channel, error) {
 	if err := r.ensureConnected(ctx); err != nil {
 		return nil, err
@@ -338,12 +311,9 @@ func (r *RabbitMQ) ConsumerChannelFor(ctx context.Context) (*amqp.Channel, error
 	if r.ConsumerChannel == nil || r.ConsumerChannel.IsClosed() {
 		return nil, fmt.Errorf("RabbitMQ consumer channel became unavailable")
 	}
-
 	return r.ConsumerChannel, nil
 }
 
-// ResetConsumerChannel retires a failed consumer channel so the next
-// ConsumerChannelFor call can create a fresh one or reconnect.
 func (r *RabbitMQ) ResetConsumerChannel() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -352,7 +322,6 @@ func (r *RabbitMQ) ResetConsumerChannel() {
 		_ = r.ConsumerChannel.Close()
 	}
 	r.ConsumerChannel = nil
-
 	if r.Connection == nil || r.Connection.IsClosed() {
 		r.closeConnectionLocked()
 	}
@@ -385,6 +354,14 @@ func (r *RabbitMQ) PublishConfirmed(
 		}
 	}
 
+	for drained := false; !drained; {
+		select {
+		case <-r.Returns:
+		default:
+			drained = true
+		}
+	}
+
 	confirmation, err := r.Channel.PublishWithDeferredConfirm(
 		r.Exchange,
 		routingKey,
@@ -404,7 +381,6 @@ func (r *RabbitMQ) PublishConfirmed(
 		_ = r.openPublisherChannelLocked()
 		return fmt.Errorf("publish RabbitMQ message: %w", err)
 	}
-
 	if confirmation == nil {
 		_ = r.openPublisherChannelLocked()
 		return fmt.Errorf("RabbitMQ did not provide a publisher confirmation")
@@ -412,12 +388,9 @@ func (r *RabbitMQ) PublishConfirmed(
 
 	acked, err := confirmation.WaitContext(ctx)
 	if err != nil {
-		// The broker may have accepted the message. Retire this channel,
-		// return the error, and let the outbox retry with the same event ID.
 		_ = r.openPublisherChannelLocked()
 		return fmt.Errorf("wait for publisher confirmation: %w", err)
 	}
-
 	if !acked {
 		return fmt.Errorf("RabbitMQ negatively acknowledged message %s", messageID)
 	}
@@ -451,23 +424,19 @@ func (r *RabbitMQ) Close() error {
 	if r.closed {
 		return nil
 	}
-
 	r.closed = true
 
 	var firstErr error
-
 	if r.ConsumerChannel != nil && !r.ConsumerChannel.IsClosed() {
 		if err := r.ConsumerChannel.Close(); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
-
 	if r.Channel != nil && !r.Channel.IsClosed() {
 		if err := r.Channel.Close(); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
-
 	if r.Connection != nil && !r.Connection.IsClosed() {
 		if err := r.Connection.Close(); err != nil && firstErr == nil {
 			firstErr = err
@@ -478,6 +447,5 @@ func (r *RabbitMQ) Close() error {
 	r.Channel = nil
 	r.Connection = nil
 	r.Returns = nil
-
 	return firstErr
 }

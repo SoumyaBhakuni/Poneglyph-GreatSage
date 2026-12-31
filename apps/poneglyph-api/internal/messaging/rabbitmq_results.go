@@ -8,14 +8,15 @@ import (
 )
 
 const (
-	ResultsQueueName = "poneglyph.results.v1"
-	ResultsDLQName   = "poneglyph.results.dlq"
-	ResultsDLXKey    = "poneglyph.results.dlq"
+	ResultsQueueName              = "poneglyph.results.v1"
+	ResultsDLQName                = "poneglyph.results.dlq"
+	ResultsDLXKey                 = "poneglyph.results.dlq"
+	RoutingKeyExtractionCompleted = "extraction.completed"
+	RoutingKeyExtractionFailed    = "extraction.failed"
 )
 
-// DeclareResultsTopology creates the durable result queue and its dedicated
-// dead-letter queue. It uses a separate channel so it does not interfere with
-// the retry dispatcher or publisher channel.
+// DeclareResultsTopology creates the durable quorum result queue, its dedicated
+// dead-letter queue, and bindings for extraction.completed and extraction.failed.
 func (r *RabbitMQ) DeclareResultsTopology(ctx context.Context) error {
 	if err := r.ensureConnected(ctx); err != nil {
 		return err
@@ -36,58 +37,28 @@ func (r *RabbitMQ) DeclareResultsTopology(ctx context.Context) error {
 	}
 	defer ch.Close()
 
-	if err := ch.ExchangeDeclare(
-		r.Exchange,
-		"topic",
-		true,
-		false,
-		false,
-		false,
-		nil,
-	); err != nil {
+	if err := ch.ExchangeDeclare(r.Exchange, "topic", true, false, false, false, nil); err != nil {
 		return fmt.Errorf("declare result event exchange: %w", err)
 	}
-
-	if err := ch.ExchangeDeclare(
-		"poneglyph.dlx",
-		"direct",
-		true,
-		false,
-		false,
-		false,
-		nil,
-	); err != nil {
+	if err := ch.ExchangeDeclare("poneglyph.dlx", "direct", true, false, false, false, nil); err != nil {
 		return fmt.Errorf("declare result dead-letter exchange: %w", err)
 	}
 
 	dlq, err := ch.QueueDeclare(
 		ResultsDLQName,
-		true,
-		false,
-		false,
-		false,
+		true, false, false, false,
 		amqp.Table{"x-queue-type": "quorum"},
 	)
 	if err != nil {
 		return fmt.Errorf("declare result DLQ: %w", err)
 	}
-
-	if err := ch.QueueBind(
-		dlq.Name,
-		ResultsDLXKey,
-		"poneglyph.dlx",
-		false,
-		nil,
-	); err != nil {
+	if err := ch.QueueBind(dlq.Name, ResultsDLXKey, "poneglyph.dlx", false, nil); err != nil {
 		return fmt.Errorf("bind result DLQ: %w", err)
 	}
 
 	queue, err := ch.QueueDeclare(
 		ResultsQueueName,
-		true,
-		false,
-		false,
-		false,
+		true, false, false, false,
 		amqp.Table{
 			"x-queue-type":              "quorum",
 			"x-dead-letter-exchange":    "poneglyph.dlx",
@@ -101,16 +72,10 @@ func (r *RabbitMQ) DeclareResultsTopology(ctx context.Context) error {
 	}
 
 	for _, key := range []string{
-		"extraction.completed",
-		"extraction.failed",
+		RoutingKeyExtractionCompleted,
+		RoutingKeyExtractionFailed,
 	} {
-		if err := ch.QueueBind(
-			queue.Name,
-			key,
-			r.Exchange,
-			false,
-			nil,
-		); err != nil {
+		if err := ch.QueueBind(queue.Name, key, r.Exchange, false, nil); err != nil {
 			return fmt.Errorf("bind result queue to %s: %w", key, err)
 		}
 	}
