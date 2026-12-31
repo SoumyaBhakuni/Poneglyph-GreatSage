@@ -340,7 +340,7 @@ func (h *DocumentHandler) Upload(c *gin.Context) {
 		RequestedDocumentType: documentType,
 		AttemptHistory:        []models.JobAttempt{},
 		CancelRequested:       false,
-		DispatchVersion:       0,
+		DispatchVersion:       1,
 		CreatedAt:             now,
 		UpdatedAt:             now,
 	}

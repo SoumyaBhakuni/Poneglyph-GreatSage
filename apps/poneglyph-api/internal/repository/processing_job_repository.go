@@ -762,7 +762,7 @@ func (r *ProcessingJobRepository) ManualRetry(
 			RequestedDocumentType: old.RequestedDocumentType,
 			AttemptHistory:        []models.JobAttempt{},
 			CancelRequested:       false,
-			DispatchVersion:       0,
+			DispatchVersion:       1,
 			CreatedAt:             now,
 			UpdatedAt:             now,
 		}
