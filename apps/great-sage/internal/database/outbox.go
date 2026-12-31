@@ -137,11 +137,13 @@ func (s *InboxOutboxStore) ClaimPendingOutbox(ctx context.Context, limit int) ([
 			LIMIT $1
 			FOR UPDATE SKIP LOCKED
 		)
-		SELECT o.event_id, o.event_type, o.schema_version, o.aggregate_id,
-		       o.routing_key, o.payload_json, o.attempts, o.created_at
-		FROM outbox_events o
-		JOIN claimed c ON c.event_id = o.event_id
-		ORDER BY o.created_at ASC
+		UPDATE outbox_events o
+		SET status = 'publishing',
+		    next_attempt_at = NOW() + INTERVAL '30 seconds'
+		FROM claimed c
+		WHERE o.event_id = c.event_id
+		RETURNING o.event_id, o.event_type, o.schema_version, o.aggregate_id,
+		          o.routing_key, o.payload_json, o.attempts, o.created_at
 	`, limit)
 	if err != nil {
 		return nil, fmt.Errorf("claim pending outbox_events: %w", err)
@@ -208,7 +210,8 @@ func (s *InboxOutboxStore) MarkOutboxRetry(ctx context.Context, eventID string, 
 
 	_, err := s.pool.Exec(ctx, `
 		UPDATE outbox_events
-		SET attempts = attempts + 1,
+		SET status = 'pending',
+		    attempts = attempts + 1,
 		    next_attempt_at = $2
 		WHERE event_id = $1
 	`, eventID, nextAttemptAt.UTC())

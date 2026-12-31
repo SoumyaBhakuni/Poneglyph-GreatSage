@@ -12,6 +12,7 @@ import (
 	"github.com/SoumyaBhakuni/poneglyph-great-sage/apps/great-sage/internal/database"
 	"github.com/SoumyaBhakuni/poneglyph-great-sage/apps/great-sage/internal/extraction"
 	"github.com/SoumyaBhakuni/poneglyph-great-sage/apps/great-sage/internal/llm"
+	"github.com/SoumyaBhakuni/poneglyph-great-sage/apps/great-sage/internal/poneglyph"
 	"github.com/SoumyaBhakuni/poneglyph-great-sage/apps/great-sage/internal/processing"
 	contracts "github.com/SoumyaBhakuni/poneglyph-great-sage/packages/shared-contracts/generated/go"
 )
@@ -24,37 +25,67 @@ type JobProcessorOptions struct {
 	ConfiguredTrainingOK bool
 	AllowCloudAI         bool
 	DatabaseTimeout      time.Duration
+	HeartbeatInterval    time.Duration
+}
+
+type PipelineRunner interface {
+	Run(ctx context.Context, runID string, req processing.JobRequest) (*processing.Result, error)
+}
+
+type RunRecorder interface {
+	UpsertRun(ctx context.Context, rec database.RunRecord) error
+}
+
+type InboxOutboxCommitter interface {
+	RecordInboxAndOutbox(ctx context.Context, inbox database.InboxRecord, outbox database.OutboxRecord) (bool, error)
+}
+
+type LeaseClient interface {
+	Start(ctx context.Context, jobID string, workerID string, dispatchVersion int64) (string, error)
+	Heartbeat(ctx context.Context, jobID string, workerID string, leaseToken string) error
+	Complete(ctx context.Context, jobID string, workerID string, leaseToken string) error
+	Fail(ctx context.Context, jobID string, workerID string, leaseToken string, errorCode string, errorMessage string) (*poneglyph.LifecycleResponse, error)
 }
 
 type JobProcessor struct {
 	opts       JobProcessorOptions
-	pipeline   *processing.Pipeline
+	pipeline   PipelineRunner
+	leases     LeaseClient
 	llm        llm.LLMProvider
-	runs       *database.RunStore
-	inboxStore *database.InboxOutboxStore
+	runs       RunRecorder
+	inboxStore InboxOutboxCommitter
 	logger     *slog.Logger
 }
 
 func NewJobProcessor(
 	opts JobProcessorOptions,
-	pipeline *processing.Pipeline,
+	pipeline PipelineRunner,
 	provider llm.LLMProvider,
-	runs *database.RunStore,
-	inboxStore *database.InboxOutboxStore,
+	runs RunRecorder,
+	inboxStore InboxOutboxCommitter,
 	logger *slog.Logger,
+	leases ...LeaseClient,
 ) *JobProcessor {
 	if strings.TrimSpace(opts.PromptVersion) == "" {
 		opts.PromptVersion = "v1"
 	}
 	if strings.TrimSpace(opts.ResultRoutingKey) == "" {
-		opts.ResultRoutingKey = "poneglyph.results.v1"
+		opts.ResultRoutingKey = contracts.EventExtractionCompleted
 	}
 	if opts.DatabaseTimeout <= 0 {
 		opts.DatabaseTimeout = 10 * time.Second
 	}
+	if opts.HeartbeatInterval <= 0 {
+		opts.HeartbeatInterval = 30 * time.Second
+	}
+	var leaseClient LeaseClient
+	if len(leases) > 0 {
+		leaseClient = leases[0]
+	}
 	return &JobProcessor{
 		opts:       opts,
 		pipeline:   pipeline,
+		leases:     leaseClient,
 		llm:        provider,
 		runs:       runs,
 		inboxStore: inboxStore,
@@ -62,7 +93,25 @@ func NewJobProcessor(
 	}
 }
 
+func routingKeyForEvent(eventType, configured string) string {
+	switch eventType {
+	case contracts.EventExtractionCompleted:
+		return contracts.EventExtractionCompleted
+	case contracts.EventExtractionFailed:
+		return contracts.EventExtractionFailed
+	default:
+		if strings.TrimSpace(configured) != "" {
+			return configured
+		}
+		return eventType
+	}
+}
+
 func (p *JobProcessor) HandleEnvelope(ctx context.Context, raw []byte) (alreadyProcessed bool, err error) {
+	if err := ctx.Err(); err != nil {
+		return false, fmt.Errorf("context cancelled before handling envelope: %w", err)
+	}
+
 	var env contracts.Envelope
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return false, fmt.Errorf("decode event envelope: %w", err)
@@ -107,6 +156,18 @@ func (p *JobProcessor) HandleEnvelope(ctx context.Context, raw []byte) (alreadyP
 		)
 	}
 
+	var leaseToken string
+	if p.leases != nil {
+		leaseToken, err = p.leases.Start(ctx, dispatch.JobID, p.opts.WorkerID, int64(dispatch.DispatchVersion))
+		if err != nil {
+			return false, fmt.Errorf("job lease acquisition rejected: %w", err)
+		}
+		ctx = poneglyph.WithLease(ctx, p.opts.WorkerID, leaseToken)
+	}
+
+	stopHeartbeat := p.startHeartbeatLoop(ctx, dispatch.JobID, leaseToken)
+	defer stopHeartbeat()
+
 	if p.runs != nil {
 		if err := p.upsertRun(ctx, database.RunRecord{
 			ID:                    runID,
@@ -141,15 +202,20 @@ func (p *JobProcessor) HandleEnvelope(ctx context.Context, raw []byte) (alreadyP
 		p.logger.Info("pipeline_started", "job_id", dispatch.JobID, "run_id", runID)
 	}
 
-	res, err := p.pipeline.Run(ctx, runID, processing.JobRequest{
-		EventType:             env.EventType,
-		JobID:                 dispatch.JobID,
-		DocumentID:            dispatch.DocumentID,
-		DispatchVersion:       int64(dispatch.DispatchVersion),
-		Attempt:               dispatch.Attempt,
-		RequestedDocumentType: dispatch.RequestedDocumentType,
-		CorrelationID:         env.CorrelationID,
-	})
+	var res *processing.Result
+	if p.pipeline != nil {
+		res, err = p.pipeline.Run(ctx, runID, processing.JobRequest{
+			EventType:             env.EventType,
+			JobID:                 dispatch.JobID,
+			DocumentID:            dispatch.DocumentID,
+			DispatchVersion:       int64(dispatch.DispatchVersion),
+			Attempt:               dispatch.Attempt,
+			RequestedDocumentType: dispatch.RequestedDocumentType,
+			CorrelationID:         env.CorrelationID,
+		})
+	} else {
+		err = errors.New("processing pipeline is nil")
+	}
 
 	if p.logger != nil {
 		if err != nil {
@@ -160,12 +226,18 @@ func (p *JobProcessor) HandleEnvelope(ctx context.Context, raw []byte) (alreadyP
 				"error", err,
 			)
 		} else {
+			pageCount := 0
+			ocrPages := 0
+			if res != nil {
+				pageCount = len(res.Pages)
+				ocrPages = len(res.OCRPagesAttempted)
+			}
 			p.logger.Info("pipeline_completed",
 				"job_id", dispatch.JobID,
 				"run_id", runID,
 				"duration_ms", time.Since(pipelineStarted).Milliseconds(),
-				"page_count", len(res.Pages),
-				"ocr_pages", len(res.OCRPagesAttempted),
+				"page_count", pageCount,
+				"ocr_pages", ocrPages,
 			)
 		}
 	}
@@ -180,6 +252,12 @@ func (p *JobProcessor) HandleEnvelope(ctx context.Context, raw []byte) (alreadyP
 			stage = stageErr.Stage
 			code = stageErr.Code
 			retryable = stageErr.Retryable
+		}
+
+		if p.leases != nil && leaseToken != "" {
+			if _, failErr := p.leases.Fail(ctx, dispatch.JobID, p.opts.WorkerID, leaseToken, code, err.Error()); failErr != nil && p.logger != nil {
+				p.logger.Warn("lease_fail_report_failed", "job_id", dispatch.JobID, "error", failErr)
+			}
 		}
 
 		done := time.Now().UTC()
@@ -222,9 +300,13 @@ func (p *JobProcessor) HandleEnvelope(ctx context.Context, raw []byte) (alreadyP
 			EventType:     contracts.EventExtractionFailed,
 			SchemaVersion: contracts.SchemaVersionV1,
 			AggregateID:   dispatch.DocumentID,
-			RoutingKey:    p.opts.ResultRoutingKey,
+			RoutingKey:    routingKeyForEvent(contracts.EventExtractionFailed, p.opts.ResultRoutingKey),
 			Payload:       failedPayload,
 		})
+	}
+
+	if res == nil {
+		return false, fmt.Errorf("pipeline returned nil result for run %s", runID)
 	}
 
 	classification := extraction.ClassifyHeuristic(
@@ -310,14 +392,51 @@ func (p *JobProcessor) HandleEnvelope(ctx context.Context, raw []byte) (alreadyP
 		}
 	}
 
-	return p.commitResult(ctx, inboxRec, database.OutboxRecord{
+	dup, err := p.commitResult(ctx, inboxRec, database.OutboxRecord{
 		EventID:       fmt.Sprintf("evt-done-%s", env.EventID),
 		EventType:     contracts.EventExtractionCompleted,
 		SchemaVersion: contracts.SchemaVersionV1,
 		AggregateID:   dispatch.DocumentID,
-		RoutingKey:    p.opts.ResultRoutingKey,
+		RoutingKey:    routingKeyForEvent(contracts.EventExtractionCompleted, p.opts.ResultRoutingKey),
 		Payload:       completedPayload,
 	})
+	if err != nil {
+		return false, err
+	}
+
+	if p.leases != nil && leaseToken != "" {
+		if compErr := p.leases.Complete(ctx, dispatch.JobID, p.opts.WorkerID, leaseToken); compErr != nil && p.logger != nil {
+			p.logger.Warn("lease_complete_report_failed", "job_id", dispatch.JobID, "error", compErr)
+		}
+	}
+
+	return dup, nil
+}
+
+func (p *JobProcessor) startHeartbeatLoop(ctx context.Context, jobID, leaseToken string) func() {
+	if p.leases == nil || strings.TrimSpace(leaseToken) == "" {
+		return func() {}
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(p.opts.HeartbeatInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				hbCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				err := p.leases.Heartbeat(hbCtx, jobID, p.opts.WorkerID, leaseToken)
+				cancel()
+				if err != nil && p.logger != nil {
+					p.logger.Warn("lease_heartbeat_failed", "job_id", jobID, "error", err)
+				}
+			}
+		}
+	}()
+	return func() { <-done }
 }
 
 func (p *JobProcessor) commitResult(
@@ -337,6 +456,8 @@ func (p *JobProcessor) commitResult(
 		p.logger.Info("result_commit_started",
 			"inbox_event_id", inbox.EventID,
 			"outbox_event_id", outbox.EventID,
+			"event_type", outbox.EventType,
+			"routing_key", outbox.RoutingKey,
 		)
 	}
 

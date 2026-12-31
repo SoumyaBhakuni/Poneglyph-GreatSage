@@ -21,7 +21,6 @@ import (
 	"github.com/SoumyaBhakuni/poneglyph-great-sage/apps/great-sage/internal/llm"
 	"github.com/SoumyaBhakuni/poneglyph-great-sage/apps/great-sage/internal/poneglyph"
 	"github.com/SoumyaBhakuni/poneglyph-great-sage/apps/great-sage/internal/processing"
-	"github.com/SoumyaBhakuni/poneglyph-great-sage/apps/great-sage/internal/app"
 )
 
 func main() {
@@ -70,16 +69,23 @@ func main() {
 		}
 	}()
 
+	resultRoutingKeys := cfg.RabbitResultKeys
+	if len(resultRoutingKeys) == 0 {
+		resultRoutingKeys = []string{"extraction.completed", "extraction.failed"}
+	}
+
 	transport, err := app.DialRabbitMQ(ctx, app.RabbitMQConfig{
-		URL:              cfg.RabbitURL,
-		EventsExchange:   cfg.RabbitExchange,
-		DLXExchange:      envOrDefault("GREAT_SAGE_DLX_EXCHANGE", "poneglyph.dlx"),
-		RetryExchange:    envOrDefault("GREAT_SAGE_RETRY_EXCHANGE", "poneglyph.retry"),
-		JobsQueue:        cfg.RabbitQueue,
-		ResultRoutingKey: envOrDefault("GREAT_SAGE_RESULT_ROUTING_KEY", "poneglyph.results.v1"),
-		Prefetch:         cfg.RabbitPrefetch,
-		JobTimeout:       envDurationOrDefault("GREAT_SAGE_JOB_TIMEOUT", 30*time.Minute),
-		Logger:           logger,
+		URL:               cfg.RabbitURL,
+		EventsExchange:    cfg.RabbitExchange,
+		DLXExchange:       envOrDefault("GREAT_SAGE_DLX_EXCHANGE", "poneglyph.dlx"),
+		RetryExchange:     envOrDefault("GREAT_SAGE_RETRY_EXCHANGE", "poneglyph.retry"),
+		JobsQueue:         cfg.RabbitQueue,
+		ResultRoutingKey:  resultRoutingKeys[0],
+		ResultRoutingKeys: resultRoutingKeys,
+		Prefetch:          cfg.RabbitPrefetch,
+		JobTimeout:        envDurationOrDefault("GREAT_SAGE_JOB_TIMEOUT", 30*time.Minute),
+		ConfirmTimeout:    envDurationOrDefault("GREAT_SAGE_CONFIRM_TIMEOUT", 5*time.Second),
+		Logger:            logger,
 	})
 	if err != nil {
 		logger.Error("failed to connect rabbitmq", "error", err)
@@ -94,7 +100,7 @@ func main() {
 		cfg.PoneglyphHTTPTimeout,
 	)
 	workerID := workerIDOrHost(cfg.WorkerID)
-	maxFileSize := int64(envInt64OrDefault("GREAT_SAGE_MAX_FILE_SIZE_BYTES", 50*1024*1024))
+	maxFileSize := envInt64OrDefault("GREAT_SAGE_MAX_FILE_SIZE_BYTES", 50*1024*1024)
 	maxPageCount := envIntOrDefault("GREAT_SAGE_MAX_PAGE_COUNT", 500)
 	tempRoot := envOrDefault("GREAT_SAGE_TEMP_ROOT", filepath.Join(os.TempDir(), "great-sage"))
 	if maxFileSize <= 0 || maxPageCount <= 0 {
@@ -128,26 +134,27 @@ func main() {
 		cfg.AIMaxResponseB,
 	)
 
+	leaseInterval := envDurationOrDefault(
+		"GREAT_SAGE_HEARTBEAT_INTERVAL",
+		3*time.Minute,
+	)
+
 	processor := app.NewJobProcessor(
 		app.JobProcessorOptions{
 			WorkerID:             workerID,
 			ModelName:            cfg.AIModel,
 			PromptVersion:        envOrDefault("GREAT_SAGE_PROMPT_VERSION", "v1"),
-			ResultRoutingKey:     envOrDefault("GREAT_SAGE_RESULT_ROUTING_KEY", "poneglyph.results.v1"),
+			ResultRoutingKey:     envOrDefault("GREAT_SAGE_RESULT_ROUTING_KEY", "extraction.completed"),
 			ConfiguredTrainingOK: cfg.EligibleForTraining,
 			AllowCloudAI:         cfg.AllowCloudAI,
 			DatabaseTimeout:      envDurationOrDefault("GREAT_SAGE_DB_OPERATION_TIMEOUT", 10*time.Second),
+			HeartbeatInterval:    leaseInterval,
 		},
 		pipeline,
 		provider,
 		runStore,
 		inboxOutboxStore,
 		logger,
-	)
-
-		leaseInterval := envDurationOrDefault(
-		"GREAT_SAGE_HEARTBEAT_INTERVAL",
-		3*time.Minute,
 	)
 
 	leaseManager := app.NewLeaseManager(
@@ -183,13 +190,13 @@ func main() {
 	go func() {
 		defer workers.Done()
 		logger.Info("job_consumer_started", "consumer_tag", consumerTag, "queue", cfg.RabbitQueue)
-				errCh <- transport.ConsumeJobs(ctx, consumerTag, func(jobCtx context.Context, body []byte) error {
+		errCh <- transport.ConsumeJobs(ctx, consumerTag, func(jobCtx context.Context, body []byte) error {
 			dup, procErr := leasedProcessor.HandleEnvelope(jobCtx, body)
 			if procErr != nil {
 				return procErr
 			}
 			if dup {
-				logger.Info("duplicate result event handled idempotently")
+				logger.Info("duplicate job event handled idempotently")
 			}
 			return nil
 		})
@@ -209,7 +216,10 @@ func main() {
 	defer cancel()
 	_ = httpServer.Shutdown(shutdownCtx)
 	workersDone := make(chan struct{})
-	go func() { workers.Wait(); close(workersDone) }()
+	go func() {
+		workers.Wait()
+		close(workersDone)
+	}()
 	select {
 	case <-workersDone:
 		logger.Info("background_workers_stopped")

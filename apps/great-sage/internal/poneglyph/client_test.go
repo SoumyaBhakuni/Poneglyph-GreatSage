@@ -17,6 +17,10 @@ func TestClient_GetProcessingInputAndControl(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/internal/v1/documents/doc-1/processing-input":
+			if r.Header.Get("X-Worker-ID") == "" || r.Header.Get("X-Job-Lease-Token") == "" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
 			if r.URL.Query().Get("jobId") != "job-1" || r.URL.Query().Get("dispatchVersion") != "2" {
 				w.WriteHeader(http.StatusBadRequest)
 				return
@@ -41,7 +45,7 @@ func TestClient_GetProcessingInputAndControl(t *testing.T) {
 	defer srv.Close()
 
 	client := NewClient(srv.URL, "secret-token", 5*time.Second)
-	ctx := context.Background()
+	ctx := WithLease(context.Background(), "worker-1", "lease-1")
 
 	input, err := client.GetProcessingInput(ctx, "doc-1", "job-1", 2)
 	if err != nil {

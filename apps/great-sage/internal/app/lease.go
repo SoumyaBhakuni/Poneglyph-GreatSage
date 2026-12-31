@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -11,16 +12,16 @@ import (
 )
 
 type LeaseManager struct {
-	client       *poneglyph.Client
-	workerID     string
+	client         *poneglyph.Client
+	workerID       string
 	heartbeatEvery time.Duration
-	logger       *slog.Logger
+	logger         *slog.Logger
 }
 
 type JobLease struct {
-	JobID     string
-	WorkerID  string
-	Token     string
+	JobID    string
+	WorkerID string
+	Token    string
 
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -41,7 +42,7 @@ func NewLeaseManager(
 	}
 	return &LeaseManager{
 		client:         client,
-		workerID:       workerID,
+		workerID:       strings.TrimSpace(workerID),
 		heartbeatEvery: heartbeatEvery,
 		logger:         logger,
 	}
@@ -54,6 +55,12 @@ func (m *LeaseManager) Acquire(
 ) (*JobLease, context.Context, error) {
 	if m.client == nil {
 		return nil, nil, fmt.Errorf("Poneglyph client is nil")
+	}
+	if strings.TrimSpace(jobID) == "" {
+		return nil, nil, fmt.Errorf("jobID is required")
+	}
+	if dispatchVersion <= 0 {
+		return nil, nil, fmt.Errorf("dispatchVersion must be positive")
 	}
 
 	token, err := m.client.Start(
@@ -91,6 +98,9 @@ func (m *LeaseManager) heartbeatLoop(ctx context.Context, lease *JobLease) {
 			return
 
 		case <-ticker.C:
+			if ctx.Err() != nil {
+				return
+			}
 			heartbeatCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			err := m.client.Heartbeat(
 				heartbeatCtx,

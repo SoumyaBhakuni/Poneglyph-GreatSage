@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-type recordedPublish struct {
+type recordedRelayPublish struct {
 	routingKey string
 	eventID    string
 	body       []byte
@@ -19,7 +19,7 @@ type recordedPublish struct {
 type fakePublisher struct {
 	mu        sync.Mutex
 	failIDs   map[string]error
-	published []recordedPublish
+	published []recordedRelayPublish
 }
 
 func (f *fakePublisher) Publish(_ context.Context, routingKey, eventID string, body []byte) error {
@@ -28,7 +28,7 @@ func (f *fakePublisher) Publish(_ context.Context, routingKey, eventID string, b
 	if err, ok := f.failIDs[eventID]; ok {
 		return err
 	}
-	f.published = append(f.published, recordedPublish{
+	f.published = append(f.published, recordedRelayPublish{
 		routingKey: routingKey,
 		eventID:    eventID,
 		body:       append([]byte(nil), body...),

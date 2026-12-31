@@ -44,6 +44,14 @@ type RunStore struct {
 	pool *pgxpool.Pool
 }
 
+type RunOutcome struct {
+	ID           string
+	Status       string
+	ErrorCode    string
+	ErrorMessage string
+	ResultRef    string
+}
+
 func NewRunStore(pool *pgxpool.Pool) *RunStore {
 	return &RunStore{pool: pool}
 }
@@ -135,4 +143,35 @@ func (s *RunStore) UpsertStageRun(ctx context.Context, rec StageRunRecord) error
 		return fmt.Errorf("upsert processing_stage_runs: %w", err)
 	}
 	return nil
+}
+
+func (s *RunStore) GetRunOutcome(
+	ctx context.Context,
+	jobID string,
+	dispatchVersion int,
+	attempt int,
+) (*RunOutcome, error) {
+	if s == nil || s.pool == nil {
+		return nil, fmt.Errorf("database pool is nil")
+	}
+	if strings.TrimSpace(jobID) == "" {
+		return nil, fmt.Errorf("job_id is required")
+	}
+
+	var out RunOutcome
+	err := s.pool.QueryRow(ctx, `
+		SELECT id, status, error_code, error_message, result_ref
+		FROM processing_runs
+		WHERE job_id = $1 AND dispatch_version = $2 AND attempt = $3
+	`, jobID, dispatchVersion, attempt).Scan(
+		&out.ID,
+		&out.Status,
+		&out.ErrorCode,
+		&out.ErrorMessage,
+		&out.ResultRef,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query processing_runs outcome: %w", err)
+	}
+	return &out, nil
 }

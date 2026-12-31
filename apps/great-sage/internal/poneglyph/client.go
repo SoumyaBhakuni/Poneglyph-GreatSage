@@ -150,6 +150,22 @@ func (c *Client) Start(
 	return response.LeaseToken, nil
 }
 
+func (c *Client) GetJobControl(
+	ctx context.Context,
+	jobID string,
+) (*JobControlState, error) {
+	endpoint := fmt.Sprintf(
+		"%s/internal/v1/processing-jobs/%s/control",
+		c.baseURL,
+		url.PathEscape(jobID),
+	)
+	var state JobControlState
+	if err := c.doJSON(ctx, http.MethodGet, endpoint, nil, &state, LeaseIdentity{}); err != nil {
+		return nil, err
+	}
+	return &state, nil
+}
+
 func (c *Client) Heartbeat(
 	ctx context.Context,
 	jobID string,
@@ -166,7 +182,7 @@ func (c *Client) Heartbeat(
 		c.jobEndpoint(jobID, "heartbeat"),
 		body,
 		&struct{}{},
-		LeaseIdentity{},
+		LeaseIdentity{WorkerID: workerID, LeaseToken: leaseToken},
 	)
 }
 
@@ -186,7 +202,7 @@ func (c *Client) Complete(
 		c.jobEndpoint(jobID, "complete"),
 		body,
 		&LifecycleResponse{},
-		LeaseIdentity{},
+		LeaseIdentity{WorkerID: workerID, LeaseToken: leaseToken},
 	)
 }
 
@@ -212,7 +228,7 @@ func (c *Client) Fail(
 		c.jobEndpoint(jobID, "fail"),
 		body,
 		&response,
-		LeaseIdentity{},
+		LeaseIdentity{WorkerID: workerID, LeaseToken: leaseToken},
 	)
 	if err != nil {
 		return nil, err
