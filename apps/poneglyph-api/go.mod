@@ -1,6 +1,6 @@
 module poneglyph-api
 
-go 1.27.0
+go 1.26.0
 
 require (
 	github.com/aws/aws-sdk-go-v2 v1.51.2
@@ -9,6 +9,7 @@ require (
 	github.com/aws/smithy-go v1.32.1
 	github.com/gin-gonic/gin v1.12.0
 	github.com/pdfcpu/pdfcpu v0.16.4
+	github.com/rabbitmq/amqp091-go v1.17.0
 	go.mongodb.org/mongo-driver/v2 v2.10.0
 )
 
@@ -45,7 +46,6 @@ require (
 	github.com/pelletier/go-toml/v2 v2.2.4 // indirect
 	github.com/quic-go/qpack v0.6.0 // indirect
 	github.com/quic-go/quic-go v0.59.0 // indirect
-	github.com/rabbitmq/amqp091-go v1.17.0 // indirect
 	github.com/twitchyliquid64/golang-asm v0.15.1 // indirect
 	github.com/ugorji/go/codec v1.3.1 // indirect
 	github.com/xdg-go/scram v1.4.0 // indirect
