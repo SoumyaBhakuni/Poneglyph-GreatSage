@@ -15,7 +15,7 @@ verify-go124:
 		export PATH="/usr/local/go/bin:$$PATH"; \
 		for mod in $(MODULES); do \
 			echo "=== $$mod (go1.24) ==="; \
-			(cd "$$mod" && gofmt -l . && go vet ./... && go test -count=1 ./... && go test -race -count=1 ./... && go build ./...); \
+			(cd "$$mod" && gofmt -l . && go vet ./... && go test -count=1 ./... && go test -race -count=1 ./... && go build -buildvcs=false ./...); \
 		done'
 
 smoke:
