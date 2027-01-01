@@ -1,27 +1,27 @@
 MODULES := packages/shared-contracts apps/great-sage apps/poneglyph-api
-GO124_IMAGE := golang:1.24
+GO_IMAGE := golang:1.27
 
-.PHONY: verify verify-go124 smoke check-go124
+.PHONY: verify verify-go127 smoke check-go127
 
 verify:
 	@for mod in $(MODULES); do \
 		echo "=== $$mod ==="; \
-		(cd "$$mod" && gofmt -l . && go vet ./... && go test -count=1 ./... && go test -race -count=1 ./... && go build ./...); \
+		(cd "$$mod" && gofmt -l . && go vet ./... && go test -count=1 ./... && go test -race -count=1 ./... && go build -buildvcs=false -o /dev/null ./...); \
 	done
 
-verify-go124:
-	@docker run --rm -v "$(PWD):/src" -w /src $(GO124_IMAGE) sh -c '\
+verify-go127:
+	@docker run --rm -v "$(PWD):/src" -w /src $(GO_IMAGE) sh -c '\
 		set -eu; \
 		export PATH="/usr/local/go/bin:$$PATH"; \
 		for mod in $(MODULES); do \
-			echo "=== $$mod (go1.24) ==="; \
-			(cd "$$mod" && gofmt -l . && go vet ./... && go test -count=1 ./... && go test -race -count=1 ./... && go build -buildvcs=false ./...); \
+			echo "=== $$mod (go1.27) ==="; \
+			(cd "$$mod" && gofmt -l . && go vet ./... && go test -count=1 ./... && go test -race -count=1 ./... && go build -buildvcs=false -o /dev/null ./...); \
 		done'
 
 smoke:
 	./apps/poneglyph-api/scripts/smoke_great_sage.sh
 
-check-go124:
+check-go127:
 	@echo "--- go.mod versions ---"
 	@grep -rn "^go \|^toolchain " packages/shared-contracts/go.mod apps/great-sage/go.mod apps/poneglyph-api/go.mod
 	@echo "--- CI / Dockerfiles ---"
