@@ -28,3 +28,13 @@
 - **LLM runtime:** Ollama (`127.0.0.1:11434`) was offline during verification; heuristic fallback only.
 - **Unrun live drills:** Authenticated stale-`dispatchVersion` heartbeat (`PONEGLYPH_WORKER_TOKEN` not exposed in shell/compose env), ACK-failure redelivery, and mid-flight API/worker/dependency restarts remain unexecuted in live shell runs.
 - **Backlog note:** `great-sage.processing` still had `3` unconsumed messages (`0` consumers) at last check.
+
+## Go 1.27 Alignment & Phase 6 Closeout Snapshot (cd85855)
+- Toolchain: All three modules (`packages/shared-contracts`, `apps/great-sage`, `apps/poneglyph-api`) unified on Go `1.27`; `make verify-go127` is the authoritative unit/race/build gate (`pdfcpu@v0.16.4` retained).
+- Integration note: `apps/poneglyph-api` MongoDB integration tests require `MONGO_TEST_INTEGRATION=1` against `rs0` and are not guaranteed by `make verify-go127` alone.
+- Deferred / On Hold (scheduled for follow-up):
+  - Live Ollama extraction (`127.0.0.1:11434`, `qwen2.5:7b` + `llm.NewLocalClient` 4-arg wiring / schema enforcement)
+  - `apps/great-sage` PostgreSQL integration suite
+  - Live ACK-failure redelivery, authenticated stale-`dispatchVersion` heartbeat, and mid-flight restart/outage drills
+  - Full PDF/OCR edge-case matrix and missing package unit tests (`cmd/worker`, `internal/database`, `internal/migrations`, `internal/pdf`)
+  - Phase 7–10 scope items
