@@ -122,12 +122,20 @@ func (c *ResultConsumer) handleDelivery(
 	}
 
 	if envelope.EventID == "" ||
+		delivery.MessageId == "" ||
+		delivery.Type == "" ||
 		envelope.EventID != delivery.MessageId ||
 		envelope.EventType != delivery.Type {
 		c.reject(
 			delivery,
 			"result message identity mismatch",
-			fmt.Errorf("envelope and AMQP properties do not match"),
+			fmt.Errorf(
+				"envelope=(id=%q,type=%q) amqp=(id=%q,type=%q)",
+				envelope.EventID,
+				envelope.EventType,
+				delivery.MessageId,
+				delivery.Type,
+			),
 		)
 		return
 	}

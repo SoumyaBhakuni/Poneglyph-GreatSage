@@ -309,3 +309,38 @@ func parseJobID(c *gin.Context) (bson.ObjectID, bool) {
 	}
 	return id, true
 }
+
+func (h *ProcessingJobHandler) Control(c *gin.Context) {
+	id, ok := parseJobID(c)
+	if !ok {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+	defer cancel()
+
+	job, err := h.Jobs.FindByID(ctx, id)
+	if err != nil {
+		h.Log.Error("Processing job control lookup failed", slog.String("error", err.Error()))
+		respondError(c, http.StatusInternalServerError, "job_lookup_failed", "Could not retrieve processing job")
+		return
+	}
+	if job == nil {
+		respondError(c, http.StatusNotFound, "job_not_found", "Processing job was not found")
+		return
+	}
+
+	now := time.Now().UTC()
+	leaseValid := job.Status == jobs.StatusProcessing &&
+		!job.CancelRequested &&
+		job.LeaseExpiresAt != nil &&
+		now.Before(*job.LeaseExpiresAt)
+
+	c.JSON(http.StatusOK, gin.H{
+		"jobId":           job.ID.Hex(),
+		"status":          job.Status,
+		"dispatchVersion": job.DispatchVersion,
+		"cancelRequested": job.CancelRequested,
+		"leaseValid":      leaseValid,
+	})
+}

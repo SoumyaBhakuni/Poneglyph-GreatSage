@@ -223,8 +223,6 @@ type queueBinding struct {
 func (t *RabbitMQTransport) eventBindings() []queueBinding {
 	bindings := []queueBinding{
 		{queue: t.cfg.JobsQueue, key: "processing.job_requested"},
-		{queue: t.cfg.JobsQueue, key: "processing.job_retry_requested"},
-		{queue: t.cfg.JobsQueue, key: "processing.job_manual_retry_requested"},
 		{queue: t.cfg.JobsQueue, key: "processing.job.retry.ready"},
 	}
 

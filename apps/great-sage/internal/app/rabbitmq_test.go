@@ -152,14 +152,12 @@ func TestEventBindingsUseExtractionRoutingKeys(t *testing.T) {
 	got := transport.eventBindings()
 
 	want := map[string]bool{
-		"great-sage.jobs.v1|processing.job_requested":              true,
-		"great-sage.jobs.v1|processing.job_retry_requested":        true,
-		"great-sage.jobs.v1|processing.job_manual_retry_requested": true,
-		"great-sage.jobs.v1|processing.job.retry.ready":            true,
-		"poneglyph.results.v1|extraction.completed":                true,
-		"poneglyph.results.v1|extraction.failed":                   true,
-		"poneglyph.feedback.v1|correction.feedback":                true,
-		"poneglyph.feedback.v1|feedback.revoked":                   true,
+		"great-sage.jobs.v1|processing.job_requested":   true,
+		"great-sage.jobs.v1|processing.job.retry.ready": true,
+		"poneglyph.results.v1|extraction.completed":     true,
+		"poneglyph.results.v1|extraction.failed":        true,
+		"poneglyph.feedback.v1|correction.feedback":     true,
+		"poneglyph.feedback.v1|feedback.revoked":        true,
 	}
 
 	if len(got) != len(want) {

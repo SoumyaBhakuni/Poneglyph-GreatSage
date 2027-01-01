@@ -827,11 +827,16 @@ func (r *ProcessingJobRepository) writeDispatchEvent(
 	eventType string,
 	notBefore *time.Time,
 ) error {
+	attempt := job.Attempt
+	if attempt < 1 {
+		attempt = 1
+	}
+
 	payload := bson.M{
 		"jobId":                 job.ID.Hex(),
 		"documentId":            job.DocumentID.Hex(),
 		"dispatchVersion":       job.DispatchVersion,
-		"attempt":               job.Attempt,
+		"attempt":               attempt,
 		"requestedDocumentType": job.RequestedDocumentType,
 	}
 

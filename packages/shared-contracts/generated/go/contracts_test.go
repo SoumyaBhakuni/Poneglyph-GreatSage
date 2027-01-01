@@ -23,7 +23,7 @@ func TestEventConstantsAndPayloadJSONTags(t *testing.T) {
 		Attempt:                 1,
 		WorkerID:                "worker-1",
 		ProcessingRunID:         "run-1",
-		DocumentClassification:    "bill",
+		DocumentClassification:  "bill",
 		ExtractionSchemaVersion: SchemaBillV1,
 		ModelVersion:            "qwen2.5:7b",
 		PromptVersion:           "v1",

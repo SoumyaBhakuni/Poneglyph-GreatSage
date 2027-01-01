@@ -22,14 +22,44 @@ type RetryDispatcher struct {
 	log       *slog.Logger
 }
 
-type retryEnvelope struct {
-	EventID               string `json:"eventId"`
-	EventType             string `json:"eventType"`
+type retryPayload struct {
 	JobID                 string `json:"jobId"`
 	DocumentID            string `json:"documentId"`
 	DispatchVersion       int64  `json:"dispatchVersion"`
 	Attempt               int    `json:"attempt"`
 	RequestedDocumentType string `json:"requestedDocumentType"`
+}
+
+type retryEnvelope struct {
+	EventID               string        `json:"eventId"`
+	EventType             string        `json:"eventType"`
+	JobID                 string        `json:"jobId"`
+	DocumentID            string        `json:"documentId"`
+	DispatchVersion       int64         `json:"dispatchVersion"`
+	Attempt               int           `json:"attempt"`
+	RequestedDocumentType string        `json:"requestedDocumentType"`
+	Payload               *retryPayload `json:"payload,omitempty"`
+}
+
+func (e *retryEnvelope) normalize() {
+	if e.Payload == nil {
+		return
+	}
+	if e.JobID == "" {
+		e.JobID = e.Payload.JobID
+	}
+	if e.DocumentID == "" {
+		e.DocumentID = e.Payload.DocumentID
+	}
+	if e.DispatchVersion == 0 {
+		e.DispatchVersion = e.Payload.DispatchVersion
+	}
+	if e.Attempt == 0 {
+		e.Attempt = e.Payload.Attempt
+	}
+	if e.RequestedDocumentType == "" {
+		e.RequestedDocumentType = e.Payload.RequestedDocumentType
+	}
 }
 
 func NewRetryDispatcher(
@@ -180,6 +210,7 @@ func (d *RetryDispatcher) handleDelivery(
 		_ = delivery.Ack(false)
 		return
 	}
+	event.normalize()
 
 	jobID, err := bson.ObjectIDFromHex(event.JobID)
 	if err != nil {

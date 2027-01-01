@@ -3,12 +3,12 @@ package contracts
 import "time"
 
 const (
-	EventProcessingJobRequested             = "processing.job_requested"
-	EventProcessingJobRetryRequested        = "processing.job_retry_requested"
-	EventProcessingJobManualRetryRequested  = "processing.job_manual_retry_requested"
-	EventExtractionCompleted                = "extraction.completed"
-	EventExtractionFailed                   = "extraction.failed"
-	SchemaVersionV1                         = "1.0"
+	EventProcessingJobRequested            = "processing.job_requested"
+	EventProcessingJobRetryRequested       = "processing.job_retry_requested"
+	EventProcessingJobManualRetryRequested = "processing.job_manual_retry_requested"
+	EventExtractionCompleted               = "extraction.completed"
+	EventExtractionFailed                  = "extraction.failed"
+	SchemaVersionV1                        = "1.0"
 )
 
 type Envelope struct {
@@ -40,7 +40,7 @@ type ExtractionCompletedPayload struct {
 	Attempt                 int              `json:"attempt"`
 	WorkerID                string           `json:"workerId"`
 	ProcessingRunID         string           `json:"processingRunId"`
-	DocumentClassification    string           `json:"documentClassification"`
+	DocumentClassification  string           `json:"documentClassification"`
 	ExtractionSchemaVersion string           `json:"extractionSchemaVersion"`
 	ModelVersion            string           `json:"modelVersion"`
 	PromptVersion           string           `json:"promptVersion"`

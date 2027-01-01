@@ -122,6 +122,10 @@ func NewRouter(
 			processingInputHandler.GetProcessingInput,
 		)
 
+		internalV1.GET(
+			"/processing-jobs/:id/control",
+			jobHandler.Control,
+		)
 		internalV1.POST(
 			"/processing-jobs/:id/start",
 			jobHandler.Start,

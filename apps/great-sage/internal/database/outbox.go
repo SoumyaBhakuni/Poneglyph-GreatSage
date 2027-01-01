@@ -69,7 +69,16 @@ func (s *InboxOutboxStore) RecordInboxAndOutbox(
 	if err != nil {
 		return false, fmt.Errorf("marshal inbox payload: %w", err)
 	}
-	outboxJSON, err := json.Marshal(outbox.Payload)
+	outboxEnvelope := map[string]any{
+		"eventId":       outbox.EventID,
+		"eventType":     outbox.EventType,
+		"schemaVersion": outbox.SchemaVersion,
+		"source":        "great-sage",
+		"occurredAt":    time.Now().UTC().Format(time.RFC3339Nano),
+		"correlationId": outbox.EventID,
+		"payload":       outbox.Payload,
+	}
+	outboxJSON, err := json.Marshal(outboxEnvelope)
 	if err != nil {
 		return false, fmt.Errorf("marshal outbox payload: %w", err)
 	}

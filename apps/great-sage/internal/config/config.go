@@ -73,7 +73,7 @@ func Load() (Config, error) {
 		RabbitURL:            strings.TrimSpace(os.Getenv("RABBITMQ_URL")),
 		RabbitExchange:       envOrDefault("RABBITMQ_EXCHANGE", "poneglyph.events"),
 		RabbitQueue:          envOrDefault("GREAT_SAGE_QUEUE", "great-sage.jobs.v1"),
-		RabbitRoutingKeys:    csvEnv("GREAT_SAGE_ROUTING_KEYS", []string{"processing.job_requested", "processing.job_retry_requested", "processing.job_manual_retry_requested"}),
+		RabbitRoutingKeys:    csvEnv("GREAT_SAGE_ROUTING_KEYS", []string{"processing.job_requested", "processing.job.retry.ready"}),
 		RabbitResultKeys:     csvEnv("GREAT_SAGE_RESULT_ROUTING_KEYS", []string{"extraction.completed", "extraction.failed"}),
 		RabbitPrefetch:       intEnv("GREAT_SAGE_PREFETCH", 4),
 		RabbitReconnectLimit: intEnv("GREAT_SAGE_RECONNECT_LIMIT", 0),
