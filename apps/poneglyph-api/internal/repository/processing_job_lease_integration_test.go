@@ -1072,9 +1072,9 @@ func TestManualRetryCreatesNewJob(t *testing.T) {
 		t.Fatalf("expected attempt 0 before first claim, got %d", newJob.Attempt)
 	}
 
-	if newJob.DispatchVersion != 0 {
+	if newJob.DispatchVersion != 1 {
 		t.Fatalf(
-			"expected new job dispatch version 0, got %d",
+			"expected new job dispatch version 1, got %d",
 			newJob.DispatchVersion,
 		)
 	}
