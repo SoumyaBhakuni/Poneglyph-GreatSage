@@ -10,8 +10,9 @@ verify:
 	done
 
 verify-go124:
-	@docker run --rm -v "$(PWD):/src" -w /src -e PATH="/usr/local/go/bin:$$PATH" $(GO124_IMAGE) bash -lc '\
-		set -e; \
+	@docker run --rm -v "$(PWD):/src" -w /src $(GO124_IMAGE) sh -c '\
+		set -eu; \
+		export PATH="/usr/local/go/bin:$$PATH"; \
 		for mod in $(MODULES); do \
 			echo "=== $$mod (go1.24) ==="; \
 			(cd "$$mod" && gofmt -l . && go vet ./... && go test -count=1 ./... && go test -race -count=1 ./... && go build ./...); \
