@@ -244,15 +244,18 @@ func run() error {
 	log.Info("Retry dispatcher started")
 
 	// Extraction result persistence and consumer.
-	resultRepository := repository.NewExtractionResultEventRepository(
+	resultEventRepository := repository.NewExtractionResultEventRepository(
+		db.Database,
+	)
+	canonicalResultRepository := repository.NewExtractionResultRepository(
 		db.Database,
 	)
 
 	resultConsumer := messaging.NewResultConsumer(
 		rabbit,
-		resultRepository,
+		resultEventRepository,
 		log,
-	)
+	).WithCanonicalResults(canonicalResultRepository)
 
 	resultConsumerDone := make(chan struct{})
 

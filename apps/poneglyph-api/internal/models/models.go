@@ -157,6 +157,12 @@ type ExtractionResult struct {
 
 	EligibleForTraining bool `bson:"eligibleForTraining" json:"eligibleForTraining"`
 
+	PromptVersion   string `bson:"promptVersion,omitempty" json:"promptVersion,omitempty"`
+	ProcessingRunID string `bson:"processingRunId,omitempty" json:"processingRunId,omitempty"`
+	WorkerID        string `bson:"workerId,omitempty" json:"workerId,omitempty"`
+
+	Evidence []ExtractionEvidence `bson:"evidence,omitempty" json:"evidence,omitempty"`
+
 	CreatedAt  time.Time  `bson:"createdAt" json:"createdAt"`
 	UpdatedAt  time.Time  `bson:"updatedAt" json:"updatedAt"`
 	ApprovedAt *time.Time `bson:"approvedAt,omitempty" json:"approvedAt,omitempty"`

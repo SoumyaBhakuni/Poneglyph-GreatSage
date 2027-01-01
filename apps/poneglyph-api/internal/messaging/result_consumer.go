@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	amqp "github.com/rabbitmq/amqp091-go"
 	"go.mongodb.org/mongo-driver/v2/bson"
 
+	"poneglyph-api/internal/models"
 	"poneglyph-api/internal/repository"
 )
 
@@ -24,9 +26,10 @@ type resultEnvelope struct {
 }
 
 type ResultConsumer struct {
-	rabbit *RabbitMQ
-	repo   *repository.ExtractionResultEventRepository
-	log    *slog.Logger
+	rabbit       *RabbitMQ
+	repo         *repository.ExtractionResultEventRepository
+	resultsRepo  *repository.ExtractionResultRepository
+	log          *slog.Logger
 }
 
 func NewResultConsumer(
@@ -39,6 +42,13 @@ func NewResultConsumer(
 		repo:   repo,
 		log:    log,
 	}
+}
+
+func (c *ResultConsumer) WithCanonicalResults(
+	repo *repository.ExtractionResultRepository,
+) *ResultConsumer {
+	c.resultsRepo = repo
+	return c
 }
 
 func (c *ResultConsumer) Run(ctx context.Context) {
@@ -177,6 +187,23 @@ func (c *ResultConsumer) handleDelivery(
 		return
 	}
 
+	var canonicalID string
+	var canonicalVersion int
+	if envelope.EventType == "extraction.completed" && c.resultsRepo != nil && !duplicate {
+		input, mapErr := mapCompletedPayloadToCanonicalInput(envelope)
+		if mapErr != nil {
+			c.reject(delivery, "invalid completed extraction payload", mapErr)
+			return
+		}
+		record, upErr := c.resultsRepo.UpsertFromCompletedEvent(persistCtx, input)
+		if upErr != nil {
+			c.reject(delivery, "canonical extraction persistence failed", upErr)
+			return
+		}
+		canonicalID = record.ID.Hex()
+		canonicalVersion = record.Version
+	}
+
 	if err := delivery.Ack(false); err != nil {
 		if c.log != nil {
 			c.log.Error(
@@ -195,8 +222,93 @@ func (c *ResultConsumer) handleDelivery(
 			"event_type", envelope.EventType,
 			"duplicate", duplicate,
 			"job_id", envelope.Payload["jobId"],
+			"canonical_result_id", canonicalID,
+			"canonical_version", canonicalVersion,
 		)
 	}
+}
+
+func mapCompletedPayloadToCanonicalInput(
+	envelope resultEnvelope,
+) (repository.UpsertCanonicalExtractionInput, error) {
+	payload := envelope.Payload
+
+	jobHex := stringField(payload, "jobId")
+	jobID, err := bson.ObjectIDFromHex(jobHex)
+	if err != nil {
+		return repository.UpsertCanonicalExtractionInput{}, fmt.Errorf("invalid jobId: %w", err)
+	}
+
+	docHex := stringField(payload, "documentId")
+	docID, err := bson.ObjectIDFromHex(docHex)
+	if err != nil {
+		return repository.UpsertCanonicalExtractionInput{}, fmt.Errorf("invalid documentId: %w", err)
+	}
+
+	runID := strings.TrimSpace(stringField(payload, "processingRunId"))
+	if runID == "" {
+		return repository.UpsertCanonicalExtractionInput{}, fmt.Errorf("processingRunId is required")
+	}
+
+	originalOutput := mapField(payload, "originalAiOutput")
+	if originalOutput == nil {
+		originalOutput = mapField(payload, "result")
+	}
+	if originalOutput == nil {
+		originalOutput = mapField(payload, "extraction")
+	}
+	if originalOutput == nil {
+		return repository.UpsertCanonicalExtractionInput{}, fmt.Errorf("originalAiOutput is required")
+	}
+
+	schemaVersion := strings.TrimSpace(stringField(payload, "schemaVersion"))
+	if schemaVersion == "" {
+		schemaVersion = envelope.SchemaVersion
+	}
+
+	eligibleForTraining, _ := payload["eligibleForTraining"].(bool)
+
+	var evidence []models.ExtractionEvidence
+	if rawEvidence, ok := payload["evidence"].([]any); ok && len(rawEvidence) > 0 {
+		rawBytes, err := json.Marshal(rawEvidence)
+		if err == nil {
+			_ = json.Unmarshal(rawBytes, &evidence)
+		}
+	}
+
+	return repository.UpsertCanonicalExtractionInput{
+		DocumentID:          docID,
+		JobID:               jobID,
+		ProcessingRunID:     runID,
+		WorkerID:            strings.TrimSpace(stringField(payload, "workerId")),
+		DocumentType:        strings.TrimSpace(stringField(payload, "documentType")),
+		SchemaVersion:       schemaVersion,
+		ModelVersion:        strings.TrimSpace(stringField(payload, "modelVersion")),
+		PromptVersion:       strings.TrimSpace(stringField(payload, "promptVersion")),
+		OriginalAIOutput:    bson.M(originalOutput),
+		Evidence:            evidence,
+		Status:              "pending_review",
+		EligibleForTraining: eligibleForTraining,
+		OccurredAt:          envelope.OccurredAt,
+	}, nil
+}
+
+func stringField(m map[string]any, key string) string {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return ""
+	}
+	s, _ := v.(string)
+	return s
+}
+
+func mapField(m map[string]any, key string) map[string]any {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return nil
+	}
+	out, _ := v.(map[string]any)
+	return out
 }
 
 func (c *ResultConsumer) reject(
