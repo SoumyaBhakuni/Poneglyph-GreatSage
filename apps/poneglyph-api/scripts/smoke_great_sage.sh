@@ -34,12 +34,36 @@ echo "[1/5] Checking API readiness..."
 curl -fsS "${API_URL}/health/ready" | jq -e '.status == "ready"' >/dev/null
 
 echo "[2/5] Checking RabbitMQ consumers and DLQ baseline..."
-docker compose exec -T rabbitmq rabbitmqctl list_queues name messages consumers | awk '
-  $1 == "poneglyph.results.v1" && $3 < 1 { exit 1 }
-  $1 == "great-sage.jobs.v1" && $3 < 1 { exit 1 }
-  $1 == "poneglyph.results.dlq" && $2 != 0 { exit 2 }
-  $1 == "great-sage.jobs.dlq" && $2 != 0 { exit 2 }
-'
+RMQ_USER="${RABBITMQ_DEFAULT_USER:-${RABBITMQ_USER:-guest}}"
+RMQ_PASS="${RABBITMQ_DEFAULT_PASS:-${RABBITMQ_PASSWORD:-guest}}"
+RMQ_API="${RABBITMQ_MGMT_URL:-http://127.0.0.1:15673}"
+
+python3 - "$RMQ_API" "$RMQ_USER" "$RMQ_PASS" <<'PY_RMQ'
+import base64, json, sys, urllib.request, urllib.parse
+
+base, user, pw = sys.argv[1:4]
+auth = base64.b64encode(f"{user}:{pw}".encode()).decode()
+headers = {"Authorization": f"Basic {auth}"}
+
+def qinfo(name: str) -> dict:
+    url = f"{base}/api/queues/%2F/{urllib.parse.quote(name, safe='')}"
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=5) as r:
+        return json.loads(r.read().decode())
+
+res_q = qinfo("poneglyph.results.v1")
+job_q = qinfo("great-sage.jobs.v1")
+res_dlq = qinfo("poneglyph.results.dlq")
+job_dlq = qinfo("great-sage.jobs.dlq")
+
+if res_q.get("consumers", 0) < 1:
+    sys.exit(1)
+if job_q.get("consumers", 0) < 1:
+    sys.exit(1)
+if res_dlq.get("messages", 0) != 0 or job_dlq.get("messages", 0) != 0:
+    sys.exit(2)
+print(f"OK: results consumers={res_q.get('consumers')} jobs consumers={job_q.get('consumers')} dlqs=0")
+PY_RMQ
 
 MONGO_URI="mongodb://${MONGO_USER}:${MONGO_PASS}@${MONGO_HOST_ADDR}:${MONGO_HOST_PORT}/${MONGO_DB}?authSource=admin"
 
