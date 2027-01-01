@@ -26,10 +26,10 @@ type resultEnvelope struct {
 }
 
 type ResultConsumer struct {
-	rabbit       *RabbitMQ
-	repo         *repository.ExtractionResultEventRepository
-	resultsRepo  *repository.ExtractionResultRepository
-	log          *slog.Logger
+	rabbit      *RabbitMQ
+	repo        *repository.ExtractionResultEventRepository
+	resultsRepo *repository.ExtractionResultRepository
+	log         *slog.Logger
 }
 
 func NewResultConsumer(
